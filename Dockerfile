@@ -25,4 +25,5 @@ RUN npx prisma generate
 #Timezone
 ENV TZ=Africa/Kampala
 
-CMD [ "npm","start"]
+# Run migrations and seed before starting the server
+CMD ["sh","-c","npx prisma migrate deploy && node seed.js && node src/server.js"]
