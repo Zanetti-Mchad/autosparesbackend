@@ -674,23 +674,25 @@ const getInventoryStats = async (req, res) => {
 const getStockAlerts = async (req, res) => {
   try {
     // Get stock alerts (items with quantity <= minStock)
-    const stockAlerts = await prisma.$queryRaw`
-      SELECT i.*, c.name as category_name
-      FROM "inventory" i
-      LEFT JOIN "categories" c ON i."categoryId" = c.id
-      WHERE i.quantity <= i."minStock"
-      ORDER BY i.quantity ASC
-      LIMIT 10
-    `;
+    const stockAlerts = await prisma.inventory.findMany({
+      where: {
+        isActive: true,
+        minStock: { not: null },
+        quantity: { lte: prisma.inventory.fields.minStock }
+      },
+      include: { category: { select: { name: true } } },
+      orderBy: { quantity: 'asc' },
+      take: 10
+    });
 
     const alerts = stockAlerts.map(item => ({
       id: item.id,
       name: item.name,
-      category: item.category_name,
+      category: item.category?.name,
       quantity: item.quantity,
-      minQuantity: item.minStock,  // Map minStock to minQuantity for frontend
+      minQuantity: item.minStock,
       sellingPrice: item.price,
-      status: item.quantity <= item.minStock ? 'LOW_STOCK' : 'OK'
+      status: item.quantity <= (item.minStock ?? 0) ? 'LOW_STOCK' : 'OK'
     }));
 
     return res.status(200).json(formatResponse(200, 'Stock alerts retrieved successfully', {

@@ -464,15 +464,8 @@ const getDashboardStats = async (req, res) => {
     // Get top products by quantity sold (from ALL order items, not just current month)
     const topProducts = await prisma.orderItem.groupBy({
       by: ['inventoryId'],
-      _sum: {
-        totalPrice: true,
-        quantity: true
-      },
-      orderBy: {
-        _sum: {
-          quantity: 'desc'  // Sort by most units sold first
-        }
-      },
+      _sum: { totalPrice: true, quantity: true },
+      orderBy: { _sum: { quantity: 'desc' } },
       take: 5
     });
     
@@ -494,13 +487,16 @@ const getDashboardStats = async (req, res) => {
     );
     
     // Get stock alerts (low stock items) - using raw query for comparison
-    const stockAlerts = await prisma.$queryRaw`
-      SELECT i.*, c.name as category_name
-      FROM "inventory" i
-      LEFT JOIN "categories" c ON i."categoryId" = c.id
-      WHERE i.quantity <= i."minStock"
-      LIMIT 5
-    `;
+    const stockAlerts = await prisma.inventory.findMany({
+      where: {
+        isActive: true,
+        minStock: { not: null },
+        quantity: { lte: prisma.inventory.fields.minStock }
+      },
+      include: { category: { select: { name: true } } },
+      orderBy: { quantity: 'asc' },
+      take: 5
+    });
     
     // Get sales data for last 7 days
     const salesData = [];
@@ -559,10 +555,10 @@ const getDashboardStats = async (req, res) => {
       stockAlerts: stockAlerts.map(item => ({
         id: item.id,
         name: item.name,
-        category: item.category_name,
+        category: item.category?.name,
         quantity: item.quantity,
-        minQuantity: item.minQuantity,
-        sellingPrice: item.sellingPrice
+        minQuantity: item.minStock,
+        sellingPrice: item.price
       })),
       salesChartData: salesData
     };
