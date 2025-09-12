@@ -675,10 +675,10 @@ const getStockAlerts = async (req, res) => {
   try {
     // Get stock alerts (items with quantity <= minStock)
     const stockAlerts = await prisma.$queryRaw`
-      SELECT i.*, c.name as category_name 
-      FROM inventory i 
-      LEFT JOIN categories c ON i.categoryId = c.id 
-      WHERE i.quantity <= i.minStock 
+      SELECT i.*, c.name as category_name
+      FROM "inventory" i
+      LEFT JOIN "categories" c ON i."categoryId" = c.id
+      WHERE i.quantity <= i."minStock"
       ORDER BY i.quantity ASC
       LIMIT 10
     `;

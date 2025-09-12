@@ -495,10 +495,10 @@ const getDashboardStats = async (req, res) => {
     
     // Get stock alerts (low stock items) - using raw query for comparison
     const stockAlerts = await prisma.$queryRaw`
-      SELECT i.*, c.name as category_name 
-      FROM inventory i 
-      LEFT JOIN categories c ON i.categoryId = c.id 
-      WHERE i.quantity <= i.minStock 
+      SELECT i.*, c.name as category_name
+      FROM "inventory" i
+      LEFT JOIN "categories" c ON i."categoryId" = c.id
+      WHERE i.quantity <= i."minStock"
       LIMIT 5
     `;
     
