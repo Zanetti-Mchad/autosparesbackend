@@ -25,5 +25,5 @@ RUN npx prisma generate
 #Timezone
 ENV TZ=Africa/Kampala
 
-# Run migrations and seed before starting the server
-CMD ["sh","-c","npx prisma migrate deploy && node seed.js && node src/server.js"]
+# For PostgreSQL, push the schema, seed, then start the server
+CMD ["sh","-c","npx prisma db push && node seed.js && node src/server.js"]
