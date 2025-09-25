@@ -264,6 +264,15 @@ model EmailVerificationToken {
   @@map("email_verification_tokens")
 }
 
+// Quote status enum
+enum QuoteStatus {
+  Draft
+  Sent
+  Accepted
+  Rejected
+  Expired
+}
+
 // Customers (clients or companies)
 model Customer {
   id             String       @id @default(cuid())
@@ -287,11 +296,65 @@ model Customer {
   updatedAt      DateTime     @updatedAt
   deletedAt      DateTime?
   orders         Order[]
+  quotes         Quote[]
 
   @@index([customerType])
   @@index([email])
   @@index([phone])
   @@unique([tin])
   @@map("customers")
+}
+
+// Quote model
+model Quote {
+  id           String      @id @default(cuid())
+  quoteNumber  String      @unique(map: "quotes_quote_number_unique") @default("")
+  customerId   String?
+  customer     Customer?   @relation(fields: [customerId], references: [id])
+  customerName String?     @db.VarChar(255)
+  customerEmail String?    @db.VarChar(255)
+  customerPhone String?    @db.VarChar(20)
+  customerCompany String?  @db.VarChar(255)
+  customerAddress String?  @db.VarChar(500)
+  customerCity String?     @db.VarChar(100)
+  customerDistrict String? @db.VarChar(100)
+  status       QuoteStatus @default(Draft)
+  includeVat   Boolean     @default(false)
+  vatRate      Float       @default(0.18)
+  subtotal     Float       @default(0.0)
+  vatAmount    Float       @default(0.0)
+  total        Float       @default(0.0)
+  validUntil   Int         @default(30) // days
+  notes        String?     @db.Text
+  terms        String?     @db.Text
+  items        QuoteItem[]
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+  deletedAt    DateTime?
+
+  @@index([customerId])
+  @@index([status])
+  @@index([createdAt])
+  @@map("quotes")
+}
+
+// Quote Item model
+model QuoteItem {
+  id          String  @id @default(cuid())
+  quoteId     String
+  quote       Quote   @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  productId   String
+  productName String  @db.VarChar(255)
+  size        String? @db.VarChar(50)
+  quantity    Int
+  unitPrice   Float
+  totalPrice  Float
+  description String? @db.Text
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([quoteId])
+  @@index([productId])
+  @@map("quote_items")
 }
 
