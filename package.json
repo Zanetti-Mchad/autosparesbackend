@@ -4,9 +4,14 @@
 	"description": "Qualiworth Hike API Service",
 	"main": "server.js",
 	"scripts": {
-		"test": "jest",
+		"test": "jest --runInBand --forceExit",
+		"test:phase1": "cross-env SKIP_DB_CLEANUP=1 jest --runInBand --forceExit tests/phase1.poultry.test.js",
+		"test:phase2": "cross-env SKIP_DB_CLEANUP=1 jest --runInBand --forceExit tests/phase2.poultry.test.js",
 		"dev": "nodemon src/server.js",
 		"start": "node src/server.js",
+		"seed": "node seed.js",
+		"seed:mwima": "node seed-mwima.js",
+		"seed:phase2": "node seed-phase2.js",
 		"resetdb": "node reset_db.js",
 		"reset:students": "node resetStudents.js",
 		"reset:user": "node resetuser.js"

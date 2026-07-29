@@ -1,0 +1,125 @@
+const prisma = require("../config/prisma");
+
+const formatResponse = (statusCode, message, data = null) => ({
+  status: { returnCode: statusCode, returnMessage: message },
+  ...(data && { data }),
+});
+
+const EXPENSE_CATEGORIES = [
+  "Fuel",
+  "Electricity",
+  "Water",
+  "Salaries",
+  "Packaging",
+  "Transport",
+  "Marketing",
+  "Rent",
+  "Repairs",
+  "Internet",
+  "Miscellaneous",
+];
+
+const listExpenses = async (req, res) => {
+  try {
+    const { category, from, to } = req.query;
+    const where = {
+      ...(category ? { category } : {}),
+      ...(from || to
+        ? {
+            expenseDate: {
+              ...(from ? { gte: new Date(from) } : {}),
+              ...(to ? { lte: new Date(to) } : {}),
+            },
+          }
+        : {}),
+    };
+
+    const expenses = await prisma.expense.findMany({
+      where,
+      include: { user: { select: { id: true, firstName: true, lastName: true } } },
+      orderBy: { expenseDate: "desc" },
+    });
+
+    const total = expenses.reduce((s, e) => s + e.amount, 0);
+    return res.status(200).json(
+      formatResponse(200, "Expenses retrieved", { expenses, total, categories: EXPENSE_CATEGORIES })
+    );
+  } catch (error) {
+    return res.status(500).json(formatResponse(500, error.message));
+  }
+};
+
+const createExpense = async (req, res) => {
+  try {
+    const { category, description, amount, expenseDate, paymentMethod, reference, notes } = req.body;
+    if (!category?.trim()) return res.status(400).json(formatResponse(400, "Category is required"));
+    const parsedAmount = parseFloat(amount);
+    if (!parsedAmount || parsedAmount <= 0) {
+      return res.status(400).json(formatResponse(400, "Valid amount is required"));
+    }
+
+    const expense = await prisma.expense.create({
+      data: {
+        category: category.trim(),
+        description: description?.trim() || null,
+        amount: parsedAmount,
+        expenseDate: expenseDate ? new Date(expenseDate) : new Date(),
+        paymentMethod: paymentMethod || null,
+        reference: reference || null,
+        notes: notes || null,
+        userId: req.user?.id || null,
+      },
+    });
+    return res.status(201).json(formatResponse(201, "Expense created", expense));
+  } catch (error) {
+    return res.status(500).json(formatResponse(500, error.message));
+  }
+};
+
+const updateExpense = async (req, res) => {
+  try {
+    const existing = await prisma.expense.findUnique({ where: { id: req.params.id } });
+    if (!existing) return res.status(404).json(formatResponse(404, "Expense not found"));
+
+    const { category, description, amount, expenseDate, paymentMethod, reference, notes } = req.body;
+    const expense = await prisma.expense.update({
+      where: { id: req.params.id },
+      data: {
+        category: category !== undefined ? category.trim() : existing.category,
+        description: description !== undefined ? description?.trim() || null : existing.description,
+        amount: amount !== undefined ? parseFloat(amount) : existing.amount,
+        expenseDate: expenseDate ? new Date(expenseDate) : existing.expenseDate,
+        paymentMethod: paymentMethod !== undefined ? paymentMethod : existing.paymentMethod,
+        reference: reference !== undefined ? reference : existing.reference,
+        notes: notes !== undefined ? notes : existing.notes,
+      },
+    });
+    return res.status(200).json(formatResponse(200, "Expense updated", expense));
+  } catch (error) {
+    return res.status(500).json(formatResponse(500, error.message));
+  }
+};
+
+const deleteExpense = async (req, res) => {
+  try {
+    const existing = await prisma.expense.findUnique({ where: { id: req.params.id } });
+    if (!existing) return res.status(404).json(formatResponse(404, "Expense not found"));
+    await prisma.expense.delete({ where: { id: req.params.id } });
+    return res.status(200).json(formatResponse(200, "Expense deleted"));
+  } catch (error) {
+    return res.status(500).json(formatResponse(500, error.message));
+  }
+};
+
+const getExpenseCategories = async (_req, res) => {
+  return res.status(200).json(formatResponse(200, "Categories", EXPENSE_CATEGORIES));
+};
+
+module.exports = {
+  listExpenses,
+  createExpense,
+  updateExpense,
+  deleteExpense,
+  getExpenseCategories,
+  EXPENSE_CATEGORIES,
+};

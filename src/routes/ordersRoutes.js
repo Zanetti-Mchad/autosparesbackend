@@ -19,6 +19,7 @@ router.use(authenticate);
 
 router.post("/", createOrder);
 router.get("/", listOrders);
+router.get("/dashboard/stats", getDashboardStats);
 router.get("/:id", getOrder);
 router.delete("/:id", deleteOrder);
 router.patch("/:id", updateOrder);
@@ -26,8 +27,5 @@ router.patch("/:id/status", updateOrderStatus);
 router.patch("/:id/payment", updateOrderPayment);
 router.post("/:orderId/payments", createPayment);
 router.get("/:orderId/payments", listPayments);
-router.get("/dashboard/stats", getDashboardStats);
 
 module.exports = router;
-
-

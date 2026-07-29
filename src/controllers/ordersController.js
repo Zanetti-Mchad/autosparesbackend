@@ -36,7 +36,20 @@ const generateOrderNumber = async () => {
 // Create a new order, decrement inventory quantities accordingly
 const createOrder = async (req, res) => {
   try {
-    const { customerId, customer, items, includeVat = false, vatRate = 0.18, status = 'Pending' } = req.body;
+    const {
+      customerId,
+      customer,
+      items,
+      includeVat = false,
+      vatRate = 0.18,
+      status = 'Pending',
+      source = 'order',
+      discountAmount = 0,
+      discountPercent = 0,
+      payments = [],
+      notes,
+      paymentStatus,
+    } = req.body;
 
     if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json(formatResponse(400, 'Order items are required'));
@@ -54,6 +67,9 @@ const createOrder = async (req, res) => {
       const inv = invMap.get(invKey);
       if (!inv) throw new Error(`Inventory not found: ${invKey}`);
       const quantity = parseInt(i.quantity, 10) || 0;
+      if (quantity > inv.quantity) {
+        throw new Error(`Insufficient stock for ${inv.name}. Available: ${inv.quantity}`);
+      }
       const unitPrice = i.sellingPrice !== undefined && i.sellingPrice !== null && i.sellingPrice !== ''
         ? parseFloat(i.sellingPrice)
         : (inv.price || 0);
@@ -62,7 +78,7 @@ const createOrder = async (req, res) => {
       return {
         inventoryId: inv.id,
         productName: inv.name,
-        size: i.size || null,
+        size: i.size || inv.weightBand || null,
         quantity,
         unitPrice,
         totalPrice,
@@ -70,8 +86,28 @@ const createOrder = async (req, res) => {
       };
     });
 
-    const vatAmount = includeVat ? subtotal * (vatRate || 0) : 0;
-    const total = subtotal + vatAmount;
+    const discPct = parseFloat(discountPercent) || 0;
+    const discAmt = parseFloat(discountAmount) || (subtotal * discPct) / 100;
+    const afterDiscount = Math.max(0, subtotal - discAmt);
+    const vatAmount = includeVat ? afterDiscount * (vatRate || 0) : 0;
+    const total = afterDiscount + vatAmount;
+
+    const paymentRows = Array.isArray(payments)
+      ? payments
+          .filter((p) => parseFloat(p.amount) > 0)
+          .map((p) => ({
+            amount: parseFloat(p.amount),
+            method: p.method || 'Cash',
+            notes: p.notes || null,
+          }))
+      : [];
+    const paidTotal = paymentRows.reduce((s, p) => s + p.amount, 0);
+    let finalPaymentStatus = paymentStatus || 'Pending';
+    if (!paymentStatus) {
+      if (paidTotal <= 0) finalPaymentStatus = 'Pending';
+      else if (paidTotal + 0.01 >= total) finalPaymentStatus = 'Paid';
+      else finalPaymentStatus = 'Partial';
+    }
 
     const created = await prisma.$transaction(async (tx) => {
       // Generate order number
@@ -88,12 +124,17 @@ const createOrder = async (req, res) => {
           shippingAddress: customer?.address || null,
           shippingCity: customer?.shippingCity || null,
           shippingDistrict: customer?.shippingDistrict || null,
-          status,
+          status: source === 'pos' ? (status === 'Pending' ? 'Completed' : status) : status,
+          paymentStatus: finalPaymentStatus,
+          source: source || 'order',
+          discountAmount: discAmt,
+          discountPercent: discPct,
           includeVat: !!includeVat,
           vatRate: includeVat ? (vatRate || 0) : 0,
           subtotal,
           vatAmount,
           total,
+          notes: notes || null,
         },
       });
 
@@ -106,7 +147,28 @@ const createOrder = async (req, res) => {
         data: { quantity: { decrement: oi.quantity } },
       })));
 
-      return order;
+      if (paymentRows.length) {
+        await Promise.all(
+          paymentRows.map((p) =>
+            tx.payment.create({
+              data: { orderId: order.id, amount: p.amount, method: p.method, notes: p.notes },
+            })
+          )
+        );
+      }
+
+      // Credit sale: increase customer outstanding if underpaid and customer linked
+      if (customerId && paidTotal < total) {
+        await tx.customer.update({
+          where: { id: customerId },
+          data: { outstandingBalance: { increment: total - paidTotal } },
+        });
+      }
+
+      return tx.order.findUnique({
+        where: { id: order.id },
+        include: { items: true, payments: true, customer: true },
+      });
     });
 
     return res.status(201).json(formatResponse(201, 'Order created successfully', created));
@@ -118,10 +180,13 @@ const createOrder = async (req, res) => {
 
 const listOrders = async (req, res) => {
   try {
-    const { page = 1, limit = 10, status } = req.query;
+    const { page = 1, limit = 50, status, source } = req.query;
     const skip = (parseInt(page) - 1) * parseInt(limit);
-    const where = status ? { status } : {};
-    const [orders, total] = await Promise.all([
+    const where = {
+      ...(status ? { status } : {}),
+      ...(source ? { source } : {}),
+    };
+    const [orders, total, pipelineRows] = await Promise.all([
       prisma.order.findMany({
         where,
         orderBy: { createdAt: 'desc' },
@@ -140,20 +205,26 @@ const listOrders = async (req, res) => {
             }
           },
           payments: true,
+          deliveries: true,
+          customer: true,
         },
       }),
-      prisma.order.count({ where })
+      prisma.order.count({ where }),
+      prisma.order.groupBy({ by: ['status'], _count: { status: true } }),
     ]);
 
-    // Add paidAmount and balance
     const itemsWithBalances = orders.map(o => {
       const paidAmount = (o.payments || []).reduce((s, p) => s + (p.amount || 0), 0);
       const balance = (o.total || 0) - paidAmount;
       return { ...o, paidAmount, balance };
     });
 
+    const pipeline = Object.fromEntries(pipelineRows.map((r) => [r.status, r._count.status]));
+
     return res.status(200).json(formatResponse(200, 'Orders retrieved successfully', {
       items: itemsWithBalances,
+      orders: itemsWithBalances,
+      pipeline,
       pagination: { total, page: parseInt(page), limit: parseInt(limit), totalPages: Math.ceil(total / limit) }
     }));
   } catch (error) {
@@ -228,6 +299,18 @@ const updateOrderStatus = async (req, res) => {
   try {
     const { id } = req.params;
     const { status } = req.body;
+    const ALLOWED = [
+      'Pending',
+      'Preparing',
+      'Packed',
+      'Out for delivery',
+      'Delivered',
+      'Cancelled',
+      'Completed',
+    ];
+    if (!status || !ALLOWED.includes(status)) {
+      return res.status(400).json(formatResponse(400, `Status must be one of: ${ALLOWED.join(', ')}`));
+    }
     const updated = await prisma.order.update({ where: { id }, data: { status } });
     return res.status(200).json(formatResponse(200, 'Order status updated', updated));
   } catch (error) {

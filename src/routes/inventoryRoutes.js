@@ -8,6 +8,7 @@ const {
   restockInventory,
   getInventoryStats,
   getStockAlerts,
+  lookupByBarcode,
   getCategories,
   createCategory,
   updateCategory,
@@ -24,6 +25,7 @@ router.use(validateRequest);
 // Inventory CRUD routes
 router.post("/inventory", authenticate, inventoryValidationRules.createInventoryItem, createInventoryItem);
 router.get("/inventory", authenticate, inventoryValidationRules.getInventory, getInventory);
+router.get("/inventory/barcode/:code", authenticate, lookupByBarcode);
 router.get("/inventory/:id", authenticate, inventoryValidationRules.getInventoryItem, getInventoryItem);
 router.put("/inventory/:id", authenticate, inventoryValidationRules.updateInventoryItem, updateInventoryItem);
 router.delete("/inventory/:id", authenticate, inventoryValidationRules.deleteInventoryItem, deleteInventoryItem);

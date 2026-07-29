@@ -291,7 +291,14 @@ const createInventoryItem = async (req, res) => {
       minStock,
       maxStock,
       color,
-      weight
+      weight,
+      weightBand,
+      grade,
+      batchNumber,
+      expiryDate,
+      cutType,
+      kind,
+      unit,
     } = req.body;
 
     // Validate required fields
@@ -364,6 +371,13 @@ const createInventoryItem = async (req, res) => {
         size: size?.trim() || null,
         color: color?.trim() || null,
         weight: weight ? parseFloat(weight) : null,
+        weightBand: weightBand?.trim() || null,
+        grade: grade?.trim() || null,
+        batchNumber: batchNumber?.trim() || null,
+        expiryDate: expiryDate ? new Date(expiryDate) : null,
+        cutType: cutType?.trim() || null,
+        kind: kind || "product",
+        unit: unit?.trim() || null,
         photo: photo?.trim() || null,
         categoryId: finalCategoryId,
         isActive: true,
@@ -413,6 +427,13 @@ const updateInventoryItem = async (req, res) => {
       maxStock,
       color,
       weight,
+      weightBand,
+      grade,
+      batchNumber,
+      expiryDate,
+      cutType,
+      kind,
+      unit,
       isActive
     } = req.body;
 
@@ -455,6 +476,13 @@ const updateInventoryItem = async (req, res) => {
         size: size !== undefined ? size : existingItem.size,
         color: color !== undefined ? color : existingItem.color,
         weight: weight !== undefined ? parseFloat(weight) : existingItem.weight,
+        weightBand: weightBand !== undefined ? weightBand : existingItem.weightBand,
+        grade: grade !== undefined ? grade : existingItem.grade,
+        batchNumber: batchNumber !== undefined ? batchNumber : existingItem.batchNumber,
+        expiryDate: expiryDate !== undefined ? (expiryDate ? new Date(expiryDate) : null) : existingItem.expiryDate,
+        cutType: cutType !== undefined ? cutType : existingItem.cutType,
+        kind: kind !== undefined ? kind : existingItem.kind,
+        unit: unit !== undefined ? unit : existingItem.unit,
         photo: photo !== undefined ? photo : existingItem.photo,
         categoryId: categoryId || existingItem.categoryId,
         isActive: isActive !== undefined ? isActive : existingItem.isActive,
@@ -673,17 +701,13 @@ const getInventoryStats = async (req, res) => {
 // Get stock alerts (low stock items)
 const getStockAlerts = async (req, res) => {
   try {
-    // Get stock alerts (items with quantity <= minStock)
-    const stockAlerts = await prisma.inventory.findMany({
-      where: {
-        isActive: true,
-        minStock: { not: null },
-        quantity: { lte: prisma.inventory.fields.minStock }
-      },
+    const items = await prisma.inventory.findMany({
+      where: { isActive: true, deletedAt: null },
       include: { category: { select: { name: true } } },
       orderBy: { quantity: 'asc' },
-      take: 10
     });
+
+    const stockAlerts = items.filter((item) => item.quantity <= (item.minStock ?? 0)).slice(0, 20);
 
     const alerts = stockAlerts.map(item => ({
       id: item.id,
@@ -692,7 +716,7 @@ const getStockAlerts = async (req, res) => {
       quantity: item.quantity,
       minQuantity: item.minStock,
       sellingPrice: item.price,
-      status: item.quantity <= (item.minStock ?? 0) ? 'LOW_STOCK' : 'OK'
+      status: 'LOW_STOCK'
     }));
 
     return res.status(200).json(formatResponse(200, 'Stock alerts retrieved successfully', {
@@ -701,7 +725,34 @@ const getStockAlerts = async (req, res) => {
     }));
   } catch (error) {
     console.error('Error fetching stock alerts:', error);
-    return res.status(500).json(formatResponse(500, 'Error fetching stock alerts', null, error.message));
+    return res.status(500).json(
+      formatResponse(500, 'Failed to fetch stock alerts', { error: error.message })
+    );
+  }
+};
+
+// Lookup by barcode or SKU (POS scanner)
+const lookupByBarcode = async (req, res) => {
+  try {
+    const code = (req.params.code || '').trim();
+    if (!code) return res.status(400).json(formatResponse(400, 'Barcode is required'));
+
+    const item = await prisma.inventory.findFirst({
+      where: {
+        deletedAt: null,
+        isActive: true,
+        OR: [
+          { barcode: code },
+          { sku: code },
+        ],
+      },
+      include: { category: { select: { id: true, name: true } } },
+    });
+
+    if (!item) return res.status(404).json(formatResponse(404, 'Product not found'));
+    return res.status(200).json(formatResponse(200, 'Product found', item));
+  } catch (error) {
+    return res.status(500).json(formatResponse(500, error.message));
   }
 };
 
@@ -722,5 +773,6 @@ module.exports = {
   // Inventory Management
   restockInventory,
   getInventoryStats,
-  getStockAlerts
+  getStockAlerts,
+  lookupByBarcode,
 };
