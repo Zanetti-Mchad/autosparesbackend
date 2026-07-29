@@ -149,7 +149,23 @@ const updateDelivery = async (req, res) => {
       deliveryAddress,
       customerName,
       customerPhone,
+      force = false,
     } = req.body;
+
+    // Once Delivered/Cancelled, keep record stable unless force=true
+    if (
+      (existing.status === "Delivered" || existing.status === "Cancelled") &&
+      status &&
+      status !== existing.status &&
+      !force
+    ) {
+      return res.status(400).json(
+        formatResponse(
+          400,
+          `Delivery is already ${existing.status} and locked in the database. Pass force=true only if you must reopen it.`
+        )
+      );
+    }
 
     const updated = await prisma.$transaction(async (tx) => {
       const data = {

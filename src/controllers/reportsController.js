@@ -232,7 +232,7 @@ const getAlerts = async (_req, res) => {
       .map((i) => ({
         type: "low_stock",
         severity: i.quantity <= 0 ? "high" : "medium",
-        message: `${i.name} is low (${i.quantity} left)`,
+        message: `${i.name} is low (${i.quantity} left, min ${i.minStock ?? 0}) — restock to clear`,
         refId: i.id,
         meta: i,
       }));
