@@ -188,7 +188,8 @@ const updateUser = async (req, res) => {
       phone,
       role,
       isActive,
-      staff_photo
+      staff_photo,
+      photo,
     } = req.body;
 
     // Check if user exists
@@ -215,15 +216,29 @@ const updateUser = async (req, res) => {
       }
     }
 
+    const nextPhone =
+      phone === undefined ? undefined : phone === null || String(phone).trim() === '' ? null : String(phone).trim();
+
+    if (nextPhone && nextPhone !== existingUser.phone) {
+      const phoneExists = await prisma.user.findFirst({
+        where: { phone: nextPhone, id: { not: id } },
+      });
+      if (phoneExists) {
+        return res.status(400).json(formatResponse(400, 'Phone already in use'));
+      }
+    }
+
+    const photoValue = staff_photo !== undefined ? staff_photo : photo;
+
     const updatedUser = await prisma.user.update({
       where: { id },
       data: {
         ...(firstName && { firstName }),
         ...(lastName !== undefined && { lastName }),
         ...(email && { email }),
-        ...(phone !== undefined && { phone }),
+        ...(nextPhone !== undefined && { phone: nextPhone }),
         ...(role && { role }),
-        ...(staff_photo !== undefined && { photo: staff_photo }),
+        ...(photoValue !== undefined && { photo: photoValue }),
         ...(isActive !== undefined && { isActive })
       },
       select: {
