@@ -101,6 +101,8 @@ model User {
   password        String         @db.VarChar(255)
   isActive        Boolean        @default(true)
   lastLogin       DateTime?
+  failedLoginAttempts Int         @default(0)
+  lockedUntil     DateTime?
   resetToken      String?        @db.VarChar(255)
   resetTokenExpiry DateTime?
   logs            Log[]

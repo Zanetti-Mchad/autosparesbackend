@@ -15,12 +15,49 @@ const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const prisma = require("../config/prisma");
 const { sendEmail, sendSimpleOTPEmail } = require("../services/emailService");
+const { MAX_LOGIN_ATTEMPTS, LOCK_MS } = require("../constants/authConstants");
 
 // Consistent API response envelope with numeric codes
 const formatResponse = (statusCode, message, data = null) => ({
 	status: { returnCode: statusCode, returnMessage: message },
 	...(data !== null ? { data } : {})
 });
+
+/** In-memory lockout for unknown identifiers (process-local) */
+const unknownLoginAttempts = new Map();
+
+const getRetryAfterSeconds = (lockedUntil) =>
+	Math.max(0, Math.ceil((new Date(lockedUntil).getTime() - Date.now()) / 1000));
+
+const lockoutPayload = (lockedUntil, message) => ({
+	...formatResponse(429, message),
+	lockedUntil: new Date(lockedUntil).toISOString(),
+	retryAfterSeconds: getRetryAfterSeconds(lockedUntil),
+});
+
+const recordUnknownFailure = (key) => {
+	const now = Date.now();
+	const entry = unknownLoginAttempts.get(key) || { attempts: 0, lockedUntil: null };
+	if (entry.lockedUntil && entry.lockedUntil > now) {
+		return { locked: true, lockedUntil: entry.lockedUntil };
+	}
+	if (entry.lockedUntil && entry.lockedUntil <= now) {
+		entry.attempts = 0;
+		entry.lockedUntil = null;
+	}
+	entry.attempts += 1;
+	if (entry.attempts >= MAX_LOGIN_ATTEMPTS) {
+		entry.lockedUntil = now + LOCK_MS;
+		entry.attempts = 0;
+		unknownLoginAttempts.set(key, entry);
+		return { locked: true, lockedUntil: entry.lockedUntil, justLocked: true };
+	}
+	unknownLoginAttempts.set(key, entry);
+	return {
+		locked: false,
+		attemptsRemaining: MAX_LOGIN_ATTEMPTS - entry.attempts,
+	};
+};
 
 // USER REGISTRATION
 const registerUser = async (req, res) => {
@@ -105,19 +142,87 @@ const loginUser = async (req, res) => {
 			return res.status(400).json(formatResponse(400, "Email/identifier and password are required"));
 		}
 
+		const normalizedKey = String(loginIdentifier).trim().toLowerCase();
+
 		// First find user in database
 		const user = await prisma.user.findFirst({
 			where: { OR: [{ email: loginIdentifier }, { phone: loginIdentifier }] }
 		});
-		
+
 		if (!user) {
-			return res.status(401).json(formatResponse(401, "Invalid credentials"));
+			const unknownState = unknownLoginAttempts.get(normalizedKey);
+			if (unknownState?.lockedUntil && unknownState.lockedUntil > Date.now()) {
+				const mins = Math.ceil(getRetryAfterSeconds(unknownState.lockedUntil) / 60);
+				return res.status(429).json(
+					lockoutPayload(
+						unknownState.lockedUntil,
+						`Too many failed attempts. Try again in ${mins} minute${mins === 1 ? "" : "s"}.`
+					)
+				);
+			}
+			const result = recordUnknownFailure(normalizedKey);
+			if (result.locked) {
+				const mins = Math.ceil(getRetryAfterSeconds(result.lockedUntil) / 60);
+				return res.status(429).json(
+					lockoutPayload(
+						result.lockedUntil,
+						`Too many failed attempts. Try again in ${mins} minute${mins === 1 ? "" : "s"}.`
+					)
+				);
+			}
+			return res.status(401).json({
+				...formatResponse(401, "Invalid credentials"),
+				attemptsRemaining: result.attemptsRemaining,
+			});
+		}
+
+		// Active lockout
+		if (user.lockedUntil && new Date(user.lockedUntil) > new Date()) {
+			const mins = Math.ceil(getRetryAfterSeconds(user.lockedUntil) / 60);
+			return res.status(429).json(
+				lockoutPayload(
+					user.lockedUntil,
+					`Too many failed attempts. Try again in ${mins} minute${mins === 1 ? "" : "s"}.`
+				)
+			);
+		}
+
+		// Clear expired lock
+		if (user.lockedUntil && new Date(user.lockedUntil) <= new Date()) {
+			await prisma.user.update({
+				where: { id: user.id },
+				data: { lockedUntil: null, failedLoginAttempts: 0 },
+			});
+			user.failedLoginAttempts = 0;
+			user.lockedUntil = null;
 		}
 
 		// Verify password
 		const match = await bcrypt.compare(password, user.password);
 		if (!match) {
-			return res.status(401).json(formatResponse(401, "Invalid credentials"));
+			const nextAttempts = (user.failedLoginAttempts || 0) + 1;
+			if (nextAttempts >= MAX_LOGIN_ATTEMPTS) {
+				const lockedUntil = new Date(Date.now() + LOCK_MS);
+				await prisma.user.update({
+					where: { id: user.id },
+					data: { failedLoginAttempts: 0, lockedUntil },
+				});
+				const mins = Math.ceil(LOCK_MS / 60000);
+				return res.status(429).json(
+					lockoutPayload(
+						lockedUntil,
+						`Too many failed attempts. Try again in ${mins} minute${mins === 1 ? "" : "s"}.`
+					)
+				);
+			}
+			await prisma.user.update({
+				where: { id: user.id },
+				data: { failedLoginAttempts: nextAttempts },
+			});
+			return res.status(401).json({
+				...formatResponse(401, "Invalid credentials"),
+				attemptsRemaining: MAX_LOGIN_ATTEMPTS - nextAttempts,
+			});
 		}
 
 		// Check if account is active
@@ -125,10 +230,15 @@ const loginUser = async (req, res) => {
 			return res.status(403).json(formatResponse(403, "Account is deactivated"));
 		}
 
-		// Update last login timestamp
+		// Successful login: clear lockout counters
+		unknownLoginAttempts.delete(normalizedKey);
 		await prisma.user.update({
 			where: { id: user.id },
-			data: { lastLogin: new Date() }
+			data: {
+				lastLogin: new Date(),
+				failedLoginAttempts: 0,
+				lockedUntil: null,
+			},
 		});
 
 		// Create a login log entry
