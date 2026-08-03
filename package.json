@@ -7,6 +7,7 @@
 		"test": "jest --runInBand --forceExit",
 		"test:phase1": "cross-env SKIP_DB_CLEANUP=1 jest --runInBand --forceExit tests/phase1.poultry.test.js",
 		"test:phase2": "cross-env SKIP_DB_CLEANUP=1 jest --runInBand --forceExit tests/phase2.poultry.test.js",
+		"test:phase3": "jest --runInBand --forceExit tests/phase3.pos-ia.test.js",
 		"dev": "nodemon src/server.js",
 		"start": "node src/server.js",
 		"seed": "node seed.js",

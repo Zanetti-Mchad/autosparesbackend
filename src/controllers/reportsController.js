@@ -363,5 +363,248 @@ const getInventoryValuation = async (_req, res) => {
   }
 };
 
-module.exports = { getProfitAndLoss, getAlerts, getInventoryValuation };
+const periodFilter = (req) => {
+  const { from, to } = req.query;
+  const fromDate = from ? new Date(from) : startOfMonth();
+  const toDate = to ? new Date(to) : new Date();
+  return { fromDate, toDate, dateFilter: { gte: fromDate, lte: toDate } };
+};
+
+const salesReport = async (req, res) => {
+  try {
+    const { fromDate, toDate, dateFilter } = periodFilter(req);
+    const orders = await prisma.order.findMany({
+      where: { createdAt: dateFilter, status: { not: "Cancelled" }, isDraft: false },
+      include: { payments: true, items: true },
+      orderBy: { createdAt: "desc" },
+    });
+    const revenue = orders.reduce((s, o) => s + (o.total || 0), 0);
+    const paid = orders.reduce(
+      (s, o) => s + (o.payments || []).reduce((ps, p) => ps + p.amount, 0),
+      0
+    );
+    return res.status(200).json(
+      formatResponse(200, "Sales report", {
+        period: { from: fromDate, to: toDate },
+        count: orders.length,
+        revenue,
+        paid,
+        outstanding: revenue - paid,
+        orders,
+      })
+    );
+  } catch (error) {
+    return res.status(500).json(formatResponse(500, error.message));
+  }
+};
+
+const topSellingProducts = async (req, res) => {
+  try {
+    const { dateFilter, fromDate, toDate } = periodFilter(req);
+    const orders = await prisma.order.findMany({
+      where: { createdAt: dateFilter, status: { not: "Cancelled" }, isDraft: false },
+      include: { items: true },
+    });
+    const map = new Map();
+    for (const o of orders) {
+      for (const i of o.items || []) {
+        const cur = map.get(i.productName) || { name: i.productName, qty: 0, revenue: 0 };
+        cur.qty += i.quantity;
+        cur.revenue += i.totalPrice;
+        map.set(i.productName, cur);
+      }
+    }
+    const products = [...map.values()].sort((a, b) => b.qty - a.qty);
+    return res.status(200).json(
+      formatResponse(200, "Top selling products", { period: { from: fromDate, to: toDate }, products })
+    );
+  } catch (error) {
+    return res.status(500).json(formatResponse(500, error.message));
+  }
+};
+
+const productSalesReport = async (req, res) => topSellingProducts(req, res);
+
+const profitAnalysis = async (req, res) => getProfitAndLoss(req, res);
+
+const staffPerformance = async (req, res) => {
+  try {
+    const { dateFilter, fromDate, toDate } = periodFilter(req);
+    const [expenses, production, deliveries, restocks] = await Promise.all([
+      prisma.expense.groupBy({
+        by: ["userId"],
+        where: { expenseDate: dateFilter, userId: { not: null } },
+        _sum: { amount: true },
+        _count: true,
+      }),
+      prisma.productionLog.groupBy({
+        by: ["userId"],
+        where: { productionDate: dateFilter, userId: { not: null } },
+        _count: true,
+        _sum: { packsCompleted: true },
+      }),
+      prisma.delivery.groupBy({
+        by: ["userId"],
+        where: { createdAt: dateFilter, userId: { not: null } },
+        _count: true,
+      }),
+      prisma.restock.groupBy({
+        by: ["userId"],
+        where: { restockDate: dateFilter },
+        _count: true,
+        _sum: { quantity: true },
+      }),
+    ]);
+
+    const userIds = [
+      ...new Set(
+        [...expenses, ...production, ...deliveries, ...restocks]
+          .map((r) => r.userId)
+          .filter(Boolean)
+      ),
+    ];
+    const users = await prisma.user.findMany({
+      where: { id: { in: userIds } },
+      select: { id: true, firstName: true, lastName: true, role: true },
+    });
+    const byId = Object.fromEntries(users.map((u) => [u.id, u]));
+
+    const staff = userIds.map((id) => {
+      const exp = expenses.find((e) => e.userId === id);
+      const prod = production.find((e) => e.userId === id);
+      const del = deliveries.find((e) => e.userId === id);
+      const rst = restocks.find((e) => e.userId === id);
+      const u = byId[id];
+      return {
+        userId: id,
+        name: u ? `${u.firstName} ${u.lastName || ""}`.trim() : id,
+        role: u?.role,
+        expensesLogged: exp?._count || 0,
+        expenseAmount: exp?._sum?.amount || 0,
+        productionBatches: prod?._count || 0,
+        packsCompleted: prod?._sum?.packsCompleted || 0,
+        deliveries: del?._count || 0,
+        restocks: rst?._count || 0,
+        restockQty: rst?._sum?.quantity || 0,
+      };
+    });
+
+    return res.status(200).json(
+      formatResponse(200, "Staff performance", { period: { from: fromDate, to: toDate }, staff })
+    );
+  } catch (error) {
+    return res.status(500).json(formatResponse(500, error.message));
+  }
+};
+
+const creditSalesReport = async (req, res) => {
+  try {
+    const { dateFilter, fromDate, toDate } = periodFilter(req);
+    const orders = await prisma.order.findMany({
+      where: {
+        createdAt: dateFilter,
+        status: { not: "Cancelled" },
+        isDraft: false,
+        OR: [{ paymentStatus: "Pending" }, { paymentStatus: "Partial" }],
+      },
+      include: { payments: true, customer: true },
+      orderBy: { createdAt: "desc" },
+    });
+    const rows = orders.map((o) => {
+      const paid = (o.payments || []).reduce((s, p) => s + p.amount, 0);
+      return {
+        ...o,
+        paid,
+        balance: (o.total || 0) - paid,
+      };
+    });
+    const totalBalance = rows.reduce((s, r) => s + r.balance, 0);
+    return res.status(200).json(
+      formatResponse(200, "Credit sales", {
+        period: { from: fromDate, to: toDate },
+        count: rows.length,
+        totalBalance,
+        orders: rows,
+      })
+    );
+  } catch (error) {
+    return res.status(500).json(formatResponse(500, error.message));
+  }
+};
+
+const netIncomeReport = async (req, res) => getProfitAndLoss(req, res);
+
+const monthlyExpenseReport = async (req, res) => {
+  try {
+    const { dateFilter, fromDate, toDate } = periodFilter(req);
+    const expenses = await prisma.expense.findMany({
+      where: { expenseDate: dateFilter },
+      orderBy: { expenseDate: "desc" },
+    });
+    const byCategory = {};
+    for (const e of expenses) {
+      byCategory[e.category] = (byCategory[e.category] || 0) + e.amount;
+    }
+    const total = expenses.reduce((s, e) => s + e.amount, 0);
+    return res.status(200).json(
+      formatResponse(200, "Monthly expense report", {
+        period: { from: fromDate, to: toDate },
+        total,
+        byCategory,
+        expenses,
+      })
+    );
+  } catch (error) {
+    return res.status(500).json(formatResponse(500, error.message));
+  }
+};
+
+const taxReport = async (req, res) => {
+  try {
+    const { dateFilter, fromDate, toDate } = periodFilter(req);
+    const orders = await prisma.order.findMany({
+      where: { createdAt: dateFilter, status: { not: "Cancelled" }, isDraft: false, includeVat: true },
+      select: {
+        id: true,
+        orderNumber: true,
+        createdAt: true,
+        subtotal: true,
+        vatRate: true,
+        vatAmount: true,
+        total: true,
+        customerName: true,
+      },
+      orderBy: { createdAt: "desc" },
+    });
+    const taxRates = await prisma.taxRate.findMany({ where: { isActive: true } });
+    const totalVat = orders.reduce((s, o) => s + (o.vatAmount || 0), 0);
+    const taxable = orders.reduce((s, o) => s + (o.subtotal || 0), 0);
+    return res.status(200).json(
+      formatResponse(200, "Tax report", {
+        period: { from: fromDate, to: toDate },
+        taxableSales: taxable,
+        totalVat,
+        taxRates,
+        orders,
+      })
+    );
+  } catch (error) {
+    return res.status(500).json(formatResponse(500, error.message));
+  }
+};
+
+module.exports = {
+  getProfitAndLoss,
+  getAlerts,
+  getInventoryValuation,
+  salesReport,
+  topSellingProducts,
+  productSalesReport,
+  profitAnalysis,
+  staffPerformance,
+  creditSalesReport,
+  netIncomeReport,
+  monthlyExpenseReport,
+  taxReport,
+};
 

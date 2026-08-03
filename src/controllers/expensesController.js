@@ -40,9 +40,17 @@ const listExpenses = async (req, res) => {
       orderBy: { expenseDate: "desc" },
     });
 
+    let categories = EXPENSE_CATEGORIES;
+    try {
+      const dbCats = await prisma.expenseCategory.findMany({ where: { isActive: true } });
+      categories = [...new Set([...EXPENSE_CATEGORIES, ...dbCats.map((c) => c.name)])];
+    } catch (_) {
+      /* ignore if table missing mid-migrate */
+    }
+
     const total = expenses.reduce((s, e) => s + e.amount, 0);
     return res.status(200).json(
-      formatResponse(200, "Expenses retrieved", { expenses, total, categories: EXPENSE_CATEGORIES })
+      formatResponse(200, "Expenses retrieved", { expenses, total, categories })
     );
   } catch (error) {
     return res.status(500).json(formatResponse(500, error.message));
@@ -112,7 +120,18 @@ const deleteExpense = async (req, res) => {
 };
 
 const getExpenseCategories = async (_req, res) => {
-  return res.status(200).json(formatResponse(200, "Categories", EXPENSE_CATEGORIES));
+  try {
+    const dbCats = await prisma.expenseCategory.findMany({
+      where: { isActive: true },
+      orderBy: { name: "asc" },
+    });
+    const names = [
+      ...new Set([...EXPENSE_CATEGORIES, ...dbCats.map((c) => c.name)]),
+    ];
+    return res.status(200).json(formatResponse(200, "Categories", names));
+  } catch (error) {
+    return res.status(200).json(formatResponse(200, "Categories", EXPENSE_CATEGORIES));
+  }
 };
 
 module.exports = {

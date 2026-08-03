@@ -111,6 +111,17 @@ model User {
   expenses        Expense[]
   productionLogs  ProductionLog[]
   deliveries      Delivery[]
+  cashTransactions CashTransaction[]
+  moneyTransfers  MoneyTransfer[]
+  priceChanges    PriceChange[]
+  stockMovements  StockMovement[]
+  stockTransfers  StockTransfer[]
+  stockReconciliations StockReconciliation[]
+  spoiltStock     SpoiltStock[]
+  customerDeposits CustomerDeposit[]
+  customerRefunds CustomerRefund[]
+  customerMessages CustomerMessage[]
+  salesReturns    SalesReturn[]
   updatedSettings BusinessSettings[] @relation("UpdatedBy")
   passwordResetTokens PasswordResetToken[]
   emailVerificationTokens EmailVerificationToken[]
@@ -285,14 +296,24 @@ model Inventory {
   photo       String?   @db.Text
   categoryId  String
   category    Category  @relation(fields: [categoryId], references: [id])
+  brandId     String?
+  brand       Brand?    @relation(fields: [brandId], references: [id])
   isActive    Boolean   @default(true)
   restocks    Restock[]
   orderItems  OrderItem[]
   purchaseItems PurchaseItem[]
   productionOutputs ProductionOutput[]
+  priceChanges PriceChange[]
+  stockMovements StockMovement[]
+  stockTransferItems StockTransferItem[]
+  reconciliationItems StockReconciliationItem[]
+  spoiltStock SpoiltStock[]
+  salesReturnItems SalesReturnItem[]
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
   deletedAt   DateTime?
+
+  @@index([brandId])
 
   @@index([name])
   @@index([sku])
@@ -353,12 +374,16 @@ model Order {
   items             OrderItem[]
   payments          Payment[]
   deliveries        Delivery[]
+  salesReturns      SalesReturn[]
+  invoice           Invoice?
+  isDraft           Boolean     @default(false)
   createdAt         DateTime    @default(now())
   updatedAt         DateTime    @updatedAt
 
   @@index([customerId])
   @@index([source])
   @@index([status])
+  @@index([isDraft])
   @@map("orders")
 }
 
@@ -462,6 +487,11 @@ model Customer {
   deletedAt      DateTime?
   orders         Order[]
   quotes         Quote[]
+  deposits       CustomerDeposit[]
+  refunds        CustomerRefund[]
+  messages       CustomerMessage[]
+  salesReturns   SalesReturn[]
+  invoices       Invoice[]
 
   @@index([customerType])
   @@index([segment])
@@ -597,5 +627,451 @@ model Delivery {
   @@index([route])
   @@index([scheduledAt])
   @@map("deliveries")
+}
+
+// --- POS / ERP extensions (stores, cash, stock ops, catalog, services, CRM extras) ---
+
+enum CashTxnType {
+  IN
+  OUT
+  TRANSFER
+}
+
+enum StockMovementType {
+  IN
+  OUT
+  ADJUST
+  TRANSFER
+  SPOIL
+  SALE
+  PURCHASE
+  RESTOCK
+  RECONCILE
+}
+
+enum TransferStatus {
+  Draft
+  InTransit
+  Completed
+  Cancelled
+}
+
+enum ReconcileStatus {
+  Draft
+  Completed
+  Cancelled
+}
+
+enum ReturnStatus {
+  Pending
+  Approved
+  Rejected
+  Completed
+}
+
+model Permission {
+  id          String   @id @default(cuid())
+  name        String   @unique @db.VarChar(100)
+  description String?  @db.VarChar(255)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("permissions")
+}
+
+model Store {
+  id          String   @id @default(cuid())
+  name        String   @db.VarChar(255)
+  code        String?  @unique @db.VarChar(50)
+  address     String?  @db.VarChar(500)
+  phone       String?  @db.VarChar(30)
+  isActive    Boolean  @default(true)
+  isDefault   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  movements   StockMovement[]
+  spoilt      SpoiltStock[]
+  transfersFrom StockTransfer[] @relation("TransferFrom")
+  transfersTo   StockTransfer[] @relation("TransferTo")
+  reconciliations StockReconciliation[]
+  cashTxns    CashTransaction[]
+
+  @@index([name])
+  @@index([isActive])
+  @@map("stores")
+}
+
+model PaymentMethod {
+  id            String   @id @default(cuid())
+  name          String   @unique @db.VarChar(100)
+  type          String   @default("cash") @db.VarChar(50) // cash, mobile, bank, card, other
+  accountNumber String?  @db.VarChar(100)
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  cashTxns      CashTransaction[]
+  deposits      CustomerDeposit[]
+  refunds       CustomerRefund[]
+
+  @@map("payment_methods")
+}
+
+model CashTransaction {
+  id              String      @id @default(cuid())
+  type            CashTxnType
+  amount          Float
+  paymentMethodId String?
+  paymentMethod   PaymentMethod? @relation(fields: [paymentMethodId], references: [id])
+  storeId         String?
+  store           Store?      @relation(fields: [storeId], references: [id])
+  reference       String?     @db.VarChar(100)
+  notes           String?     @db.Text
+  counterparty    String?     @db.VarChar(255)
+  userId          String?
+  user            User?       @relation(fields: [userId], references: [id])
+  txnDate         DateTime    @default(now())
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@index([type])
+  @@index([txnDate])
+  @@index([storeId])
+  @@map("cash_transactions")
+}
+
+model MoneyTransfer {
+  id            String   @id @default(cuid())
+  fromMethodId  String?
+  toMethodId    String?
+  fromStoreId   String?
+  toStoreId     String?
+  amount        Float
+  reference     String?  @db.VarChar(100)
+  notes         String?  @db.Text
+  status        String   @default("Completed") @db.VarChar(30)
+  userId        String?
+  user          User?    @relation(fields: [userId], references: [id])
+  transferDate  DateTime @default(now())
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([transferDate])
+  @@map("money_transfers")
+}
+
+model Brand {
+  id        String   @id @default(cuid())
+  name      String   @unique @db.VarChar(100)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  items     Inventory[]
+
+  @@map("brands")
+}
+
+model ProductUnit {
+  id           String   @id @default(cuid())
+  name         String   @unique @db.VarChar(100)
+  abbreviation String?  @db.VarChar(20)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@map("product_units")
+}
+
+model PriceChange {
+  id          String   @id @default(cuid())
+  inventoryId String
+  inventory   Inventory @relation(fields: [inventoryId], references: [id])
+  oldPrice    Float
+  newPrice    Float
+  reason      String?  @db.Text
+  userId      String?
+  user        User?    @relation(fields: [userId], references: [id])
+  effectiveAt DateTime @default(now())
+  createdAt   DateTime @default(now())
+
+  @@index([inventoryId])
+  @@index([effectiveAt])
+  @@map("price_changes")
+}
+
+model StockMovement {
+  id          String            @id @default(cuid())
+  inventoryId String
+  inventory   Inventory         @relation(fields: [inventoryId], references: [id])
+  storeId     String?
+  store       Store?            @relation(fields: [storeId], references: [id])
+  type        StockMovementType
+  quantity    Int
+  reference   String?           @db.VarChar(100)
+  notes       String?           @db.Text
+  userId      String?
+  user        User?             @relation(fields: [userId], references: [id])
+  movedAt     DateTime          @default(now())
+  createdAt   DateTime          @default(now())
+
+  @@index([inventoryId])
+  @@index([storeId])
+  @@index([type])
+  @@index([movedAt])
+  @@map("stock_movements")
+}
+
+model StockTransfer {
+  id             String         @id @default(cuid())
+  transferNumber String         @unique @default("")
+  fromStoreId    String
+  fromStore      Store          @relation("TransferFrom", fields: [fromStoreId], references: [id])
+  toStoreId      String
+  toStore        Store          @relation("TransferTo", fields: [toStoreId], references: [id])
+  status         TransferStatus @default(Draft)
+  notes          String?        @db.Text
+  userId         String?
+  user           User?          @relation(fields: [userId], references: [id])
+  items          StockTransferItem[]
+  transferredAt  DateTime?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  @@index([fromStoreId])
+  @@index([toStoreId])
+  @@index([status])
+  @@map("stock_transfers")
+}
+
+model StockTransferItem {
+  id         String        @id @default(cuid())
+  transferId String
+  transfer   StockTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  inventoryId String
+  inventory  Inventory     @relation(fields: [inventoryId], references: [id])
+  quantity   Int
+
+  @@index([transferId])
+  @@index([inventoryId])
+  @@map("stock_transfer_items")
+}
+
+model StockReconciliation {
+  id              String          @id @default(cuid())
+  storeId         String?
+  store           Store?          @relation(fields: [storeId], references: [id])
+  status          ReconcileStatus @default(Draft)
+  notes           String?         @db.Text
+  userId          String?
+  user            User?           @relation(fields: [userId], references: [id])
+  items           StockReconciliationItem[]
+  reconciledAt    DateTime?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  @@index([storeId])
+  @@index([status])
+  @@map("stock_reconciliations")
+}
+
+model StockReconciliationItem {
+  id               String              @id @default(cuid())
+  reconciliationId String
+  reconciliation   StockReconciliation @relation(fields: [reconciliationId], references: [id], onDelete: Cascade)
+  inventoryId      String
+  inventory        Inventory           @relation(fields: [inventoryId], references: [id])
+  systemQty        Int
+  countedQty       Int
+  variance         Int
+
+  @@index([reconciliationId])
+  @@index([inventoryId])
+  @@map("stock_reconciliation_items")
+}
+
+model SpoiltStock {
+  id          String   @id @default(cuid())
+  inventoryId String
+  inventory   Inventory @relation(fields: [inventoryId], references: [id])
+  storeId     String?
+  store       Store?   @relation(fields: [storeId], references: [id])
+  quantity    Int
+  reason      String?  @db.Text
+  userId      String?
+  user        User?    @relation(fields: [userId], references: [id])
+  spoiltAt    DateTime @default(now())
+  createdAt   DateTime @default(now())
+
+  @@index([inventoryId])
+  @@index([storeId])
+  @@index([spoiltAt])
+  @@map("spoilt_stock")
+}
+
+model ServiceCategory {
+  id        String    @id @default(cuid())
+  name      String    @unique @db.VarChar(100)
+  isActive  Boolean   @default(true)
+  services  Service[]
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@map("service_categories")
+}
+
+model Service {
+  id          String           @id @default(cuid())
+  name        String           @db.VarChar(255)
+  description String?          @db.Text
+  price       Float            @default(0)
+  categoryId  String?
+  category    ServiceCategory? @relation(fields: [categoryId], references: [id])
+  isActive    Boolean          @default(true)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  @@index([categoryId])
+  @@index([name])
+  @@map("services")
+}
+
+model CustomerDeposit {
+  id              String   @id @default(cuid())
+  customerId      String
+  customer        Customer @relation(fields: [customerId], references: [id])
+  amount          Float
+  paymentMethodId String?
+  paymentMethod   PaymentMethod? @relation(fields: [paymentMethodId], references: [id])
+  method          String?  @db.VarChar(50)
+  reference       String?  @db.VarChar(100)
+  notes           String?  @db.Text
+  userId          String?
+  user            User?    @relation(fields: [userId], references: [id])
+  depositDate     DateTime @default(now())
+  createdAt       DateTime @default(now())
+
+  @@index([customerId])
+  @@index([depositDate])
+  @@map("customer_deposits")
+}
+
+model CustomerRefund {
+  id              String   @id @default(cuid())
+  customerId      String
+  customer        Customer @relation(fields: [customerId], references: [id])
+  orderId         String?
+  amount          Float
+  paymentMethodId String?
+  paymentMethod   PaymentMethod? @relation(fields: [paymentMethodId], references: [id])
+  method          String?  @db.VarChar(50)
+  reason          String?  @db.Text
+  userId          String?
+  user            User?    @relation(fields: [userId], references: [id])
+  refundDate      DateTime @default(now())
+  createdAt       DateTime @default(now())
+
+  @@index([customerId])
+  @@index([refundDate])
+  @@map("customer_refunds")
+}
+
+model CustomerMessage {
+  id         String   @id @default(cuid())
+  customerId String?
+  customer   Customer? @relation(fields: [customerId], references: [id])
+  subject    String   @db.VarChar(255)
+  body       String   @db.Text
+  channel    String   @default("internal") @db.VarChar(50)
+  status     String   @default("Sent") @db.VarChar(30)
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id])
+  createdAt  DateTime @default(now())
+
+  @@index([customerId])
+  @@index([createdAt])
+  @@map("customer_messages")
+}
+
+model TaxRate {
+  id        String   @id @default(cuid())
+  name      String   @unique @db.VarChar(100)
+  rate      Float    // e.g. 0.18 for 18%
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("tax_rates")
+}
+
+model ExpenseCategory {
+  id        String   @id @default(cuid())
+  name      String   @unique @db.VarChar(100)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("expense_categories")
+}
+
+model SalesReturn {
+  id           String       @id @default(cuid())
+  returnNumber String       @unique @default("")
+  orderId      String?
+  order        Order?       @relation(fields: [orderId], references: [id])
+  customerId   String?
+  customer     Customer?    @relation(fields: [customerId], references: [id])
+  status       ReturnStatus @default(Pending)
+  total        Float        @default(0)
+  reason       String?      @db.Text
+  userId       String?
+  user         User?        @relation(fields: [userId], references: [id])
+  items        SalesReturnItem[]
+  returnedAt   DateTime     @default(now())
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  @@index([orderId])
+  @@index([customerId])
+  @@index([status])
+  @@map("sales_returns")
+}
+
+model SalesReturnItem {
+  id            String      @id @default(cuid())
+  salesReturnId String
+  salesReturn   SalesReturn @relation(fields: [salesReturnId], references: [id], onDelete: Cascade)
+  inventoryId   String?
+  inventory     Inventory?  @relation(fields: [inventoryId], references: [id])
+  productName   String      @db.VarChar(255)
+  quantity      Int
+  unitPrice     Float
+  totalPrice    Float
+
+  @@index([salesReturnId])
+  @@index([inventoryId])
+  @@map("sales_return_items")
+}
+
+model Invoice {
+  id            String   @id @default(cuid())
+  invoiceNumber String   @unique @default("")
+  orderId       String?  @unique
+  order         Order?   @relation(fields: [orderId], references: [id])
+  customerId    String?
+  customer      Customer? @relation(fields: [customerId], references: [id])
+  customerName  String?  @db.VarChar(255)
+  status        String   @default("Issued") @db.VarChar(30)
+  subtotal      Float    @default(0)
+  vatAmount     Float    @default(0)
+  total         Float    @default(0)
+  dueDate       DateTime?
+  notes         String?  @db.Text
+  issuedAt      DateTime @default(now())
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([customerId])
+  @@index([status])
+  @@index([issuedAt])
+  @@map("invoices")
 }
 

@@ -1,47 +1,43 @@
 const prisma = require("../config/prisma");
 
+/**
+ * Allows admins through; otherwise checks Role.permissions JSON
+ * or legacy decoded JWT permissions.
+ */
 const checkPermission = (requiredPermission) => {
-	return async (req, res, next) => {
-		try {
-			const userId = req.user.id; // Assuming user info is added to `req` after authentication
+  return async (req, res, next) => {
+    try {
+      const userId = req.user?.id;
+      if (!userId) {
+        return res.error("401", "Authentication required");
+      }
 
-			const userWithRoles = await prisma.user.findUnique({
-				where: { id: userId },
-				include: {
-					roles: {
-						include: {
-							role: {
-								include: {
-									permissions: {
-										include: {
-											permission: true,
-										},
-									},
-								},
-							},
-						},
-					},
-				},
-			});
+      const user = await prisma.user.findUnique({ where: { id: userId } });
+      if (!user) {
+        return res.error("403", "Access denied");
+      }
 
-			if (!userWithRoles) {
-				return res.error("403", "Access denied! No roles found");
-			}
+      if (String(user.role).toLowerCase() === "admin") {
+        return next();
+      }
 
-			const userPermissions = userWithRoles.roles
-				.flatMap((userRole) => userRole.role.permissions)
-				.map((permission) => permission.permission.name);
+      const jwtPerms = Array.isArray(req.user.permissions) ? req.user.permissions : [];
+      if (jwtPerms.includes(requiredPermission) || jwtPerms.includes("*")) {
+        return next();
+      }
 
-			if (!userPermissions.includes(requiredPermission)) {
-				return res.error("403", "Access denied! Insufficient Permissions");
-			}
+      const role = await prisma.role.findUnique({ where: { name: user.role } });
+      const rolePerms = Array.isArray(role?.permissions) ? role.permissions : [];
+      if (rolePerms.includes(requiredPermission) || rolePerms.includes("*")) {
+        return next();
+      }
 
-			next();
-		} catch (error) {
-			console.error(error);
-			res.error("500", "Internal server error");
-		}
-	};
+      return res.error("403", "Access denied! Insufficient Permissions");
+    } catch (error) {
+      console.error(error);
+      return res.error("500", "Internal server error");
+    }
+  };
 };
 
 module.exports = checkPermission;

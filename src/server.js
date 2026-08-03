@@ -19,6 +19,11 @@ const expensesRoutes = require('./routes/expensesRoutes');
 const reportsRoutes = require('./routes/reportsRoutes');
 const productionRoutes = require('./routes/productionRoutes');
 const deliveriesRoutes = require('./routes/deliveriesRoutes');
+const catalogRoutes = require('./routes/catalogRoutes');
+const cashRoutes = require('./routes/cashRoutes');
+const stockRoutes = require('./routes/stockRoutes');
+const crmExtrasRoutes = require('./routes/crmExtrasRoutes');
+const salesExtrasRoutes = require('./routes/salesExtrasRoutes');
 
 dotenv.config();
 const app = express();
@@ -59,6 +64,11 @@ app.use('/api/v1/expenses', expensesRoutes);
 app.use('/api/v1/reports', reportsRoutes);
 app.use('/api/v1/production', productionRoutes);
 app.use('/api/v1/deliveries', deliveriesRoutes);
+app.use('/api/v1/catalog', catalogRoutes);
+app.use('/api/v1/cash', cashRoutes);
+app.use('/api/v1/stock', stockRoutes);
+app.use('/api/v1/crm', crmExtrasRoutes);
+app.use('/api/v1/sales', salesExtrasRoutes);
 if (require.main === module) {
 	const PORT = process.env.PORT || 4210;
 	app.listen(PORT, () => {
