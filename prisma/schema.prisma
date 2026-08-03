@@ -310,6 +310,7 @@ model Inventory {
   reconciliationItems StockReconciliationItem[]
   spoiltStock SpoiltStock[]
   salesReturnItems SalesReturnItem[]
+  storeStocks StoreStock[]
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
   deletedAt   DateTime?
@@ -359,6 +360,8 @@ model Order {
   shippingAddress   String?     @db.VarChar(500)
   shippingCity      String?     @db.VarChar(100)
   shippingDistrict  String?     @db.VarChar(100)
+  storeId           String?
+  store             Store?      @relation(fields: [storeId], references: [id])
   // Pipeline: Pending | Preparing | Packed | Out for delivery | Delivered | Cancelled | Completed
   status            String      @default("Pending") @db.VarChar(50)
   paymentStatus     String      @default("Pending") @db.VarChar(50)
@@ -382,6 +385,7 @@ model Order {
   updatedAt         DateTime    @updatedAt
 
   @@index([customerId])
+  @@index([storeId])
   @@index([source])
   @@index([status])
   @@index([isDraft])
@@ -697,10 +701,29 @@ model Store {
   transfersTo   StockTransfer[] @relation("TransferTo")
   reconciliations StockReconciliation[]
   cashTxns    CashTransaction[]
+  storeStocks StoreStock[]
+  orders      Order[]
 
   @@index([name])
   @@index([isActive])
   @@map("stores")
+}
+
+/// Per-store quantity for a product. Inventory.quantity remains the business-wide total.
+model StoreStock {
+  id          String    @id @default(cuid())
+  inventoryId String
+  inventory   Inventory @relation(fields: [inventoryId], references: [id])
+  storeId     String
+  store       Store     @relation(fields: [storeId], references: [id])
+  quantity    Int       @default(0)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([inventoryId, storeId])
+  @@index([storeId])
+  @@index([inventoryId])
+  @@map("store_stocks")
 }
 
 model PaymentMethod {

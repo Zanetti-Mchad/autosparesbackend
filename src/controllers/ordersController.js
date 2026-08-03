@@ -1,4 +1,5 @@
 const prisma = require("../config/prisma");
+const { adjustStoreStock } = require("../utils/storeStock");
 
 const formatResponse = (statusCode, message, data = null) => ({
   status: { returnCode: statusCode, returnMessage: message },
@@ -49,10 +50,22 @@ const createOrder = async (req, res) => {
       payments = [],
       notes,
       paymentStatus,
+      storeId,
     } = req.body;
 
     if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json(formatResponse(400, 'Order items are required'));
+    }
+
+    let resolvedStoreId = storeId || null;
+    if (resolvedStoreId) {
+      const store = await prisma.store.findUnique({ where: { id: resolvedStoreId } });
+      if (!store) {
+        return res.status(404).json(formatResponse(404, 'Store not found'));
+      }
+      if (!store.isActive) {
+        return res.status(400).json(formatResponse(400, 'Selected store is inactive'));
+      }
     }
 
     // Fetch inventory items referenced to get names and pricing
@@ -67,12 +80,15 @@ const createOrder = async (req, res) => {
       const inv = invMap.get(invKey);
       if (!inv) throw new Error(`Inventory not found: ${invKey}`);
       const quantity = parseInt(i.quantity, 10) || 0;
+      if (quantity <= 0) throw new Error(`Invalid quantity for ${inv.name}`);
       if (quantity > inv.quantity) {
         throw new Error(`Insufficient stock for ${inv.name}. Available: ${inv.quantity}`);
       }
       const unitPrice = i.sellingPrice !== undefined && i.sellingPrice !== null && i.sellingPrice !== ''
         ? parseFloat(i.sellingPrice)
-        : (inv.price || 0);
+        : (i.price !== undefined && i.price !== null && i.price !== ''
+          ? parseFloat(i.price)
+          : (inv.price || 0));
       const totalPrice = quantity * unitPrice;
       subtotal += totalPrice;
       return {
@@ -124,6 +140,7 @@ const createOrder = async (req, res) => {
           shippingAddress: customer?.address || null,
           shippingCity: customer?.shippingCity || null,
           shippingDistrict: customer?.shippingDistrict || null,
+          storeId: resolvedStoreId,
           status: source === 'pos' ? (status === 'Pending' ? 'Completed' : status) : status,
           paymentStatus: finalPaymentStatus,
           source: source || 'order',
@@ -141,11 +158,34 @@ const createOrder = async (req, res) => {
       // Create order items
       await Promise.all(preparedItems.map(oi => tx.orderItem.create({ data: { ...oi, orderId: order.id } })));
 
-      // Decrement inventory
-      await Promise.all(preparedItems.map(oi => tx.inventory.update({
-        where: { id: oi.inventoryId },
-        data: { quantity: { decrement: oi.quantity } },
-      })));
+      // Decrement inventory (+ per-store stock when store selected)
+      for (const oi of preparedItems) {
+        if (resolvedStoreId) {
+          await adjustStoreStock(tx, {
+            inventoryId: oi.inventoryId,
+            storeId: resolvedStoreId,
+            delta: -oi.quantity,
+            productName: oi.productName,
+          });
+        }
+
+        await tx.inventory.update({
+          where: { id: oi.inventoryId },
+          data: { quantity: { decrement: oi.quantity } },
+        });
+
+        await tx.stockMovement.create({
+          data: {
+            inventoryId: oi.inventoryId,
+            storeId: resolvedStoreId,
+            type: 'SALE',
+            quantity: -oi.quantity,
+            reference: order.orderNumber,
+            notes: `Order ${order.orderNumber}`,
+            userId: req.user?.id || null,
+          },
+        });
+      }
 
       if (paymentRows.length) {
         await Promise.all(
@@ -167,7 +207,7 @@ const createOrder = async (req, res) => {
 
       return tx.order.findUnique({
         where: { id: order.id },
-        include: { items: true, payments: true, customer: true },
+        include: { items: true, payments: true, customer: true, store: true },
       });
     });
 
@@ -207,6 +247,7 @@ const listOrders = async (req, res) => {
           payments: true,
           deliveries: true,
           customer: true,
+          store: true,
         },
       }),
       prisma.order.count({ where }),
@@ -251,6 +292,8 @@ const getOrder = async (req, res) => {
           }
         },
         payments: true,
+        customer: true,
+        store: true,
       }
     });
     if (!order) return res.status(404).json(formatResponse(404, 'Order not found'));

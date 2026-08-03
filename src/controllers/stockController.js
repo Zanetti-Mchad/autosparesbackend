@@ -1,18 +1,89 @@
 const { formatResponse, prisma } = require("./_helpers");
 const { canManageByCreatorOrAdmin } = require("../utils/canManage");
+const {
+  getStoreQty,
+  adjustStoreStock,
+  setStoreStock,
+} = require("../utils/storeStock");
 
-const stockLevels = async (_req, res) => {
+const stockStatus = (qty, minStock) =>
+  qty <= 0 ? "out" : qty <= (minStock ?? 0) ? "low" : "ok";
+
+/**
+ * Stock levels: per-store rows + one "All stores" total per product.
+ * Query: ?view=store|total|both (default both)
+ */
+const stockLevels = async (req, res) => {
   try {
-    const items = await prisma.inventory.findMany({
-      where: { deletedAt: null, isActive: true },
-      include: { category: true, brand: true },
-      orderBy: { name: "asc" },
-    });
-    const levels = items.map((i) => ({
-      ...i,
-      status:
-        i.quantity <= 0 ? "out" : i.quantity <= (i.minStock ?? 0) ? "low" : "ok",
-    }));
+    const view = String(req.query.view || "both").toLowerCase();
+    const storeFilter = req.query.storeId || null;
+
+    const [items, storeStocks] = await Promise.all([
+      prisma.inventory.findMany({
+        where: { deletedAt: null, isActive: true },
+        include: { category: true, brand: true },
+        orderBy: { name: "asc" },
+      }),
+      prisma.storeStock.findMany({
+        where: {
+          ...(storeFilter ? { storeId: storeFilter } : {}),
+          inventory: { deletedAt: null, isActive: true },
+        },
+        include: {
+          inventory: { include: { category: true, brand: true } },
+          store: true,
+        },
+        orderBy: [{ store: { name: "asc" } }, { inventory: { name: "asc" } }],
+      }),
+    ]);
+
+    const levels = [];
+
+    if (view === "store" || view === "both") {
+      for (const ss of storeStocks) {
+        const inv = ss.inventory;
+        levels.push({
+          id: ss.id,
+          inventoryId: inv.id,
+          name: inv.name,
+          sku: inv.sku,
+          barcode: inv.barcode,
+          quantity: ss.quantity,
+          minStock: inv.minStock,
+          store: ss.store?.name || "—",
+          storeId: ss.storeId,
+          isTotal: false,
+          status: stockStatus(ss.quantity, inv.minStock),
+          category: inv.category,
+          brand: inv.brand,
+        });
+      }
+    }
+
+    if (view === "total" || view === "both") {
+      for (const i of items) {
+        const storeSum = storeStocks
+          .filter((ss) => ss.inventoryId === i.id)
+          .reduce((s, ss) => s + ss.quantity, 0);
+        levels.push({
+          id: `total-${i.id}`,
+          inventoryId: i.id,
+          name: i.name,
+          sku: i.sku,
+          barcode: i.barcode,
+          quantity: i.quantity,
+          storeSum,
+          minStock: i.minStock,
+          store: "All stores",
+          storeId: null,
+          isTotal: true,
+          status: stockStatus(i.quantity, i.minStock),
+          category: i.category,
+          brand: i.brand,
+        });
+      }
+    }
+
     return res.status(200).json(formatResponse(200, "Stock levels", levels));
   } catch (error) {
     return res.status(500).json(formatResponse(500, error.message));
@@ -21,11 +92,12 @@ const stockLevels = async (_req, res) => {
 
 const listMovements = async (req, res) => {
   try {
-    const { inventoryId, type } = req.query;
+    const { inventoryId, type, storeId } = req.query;
     const rows = await prisma.stockMovement.findMany({
       where: {
         ...(inventoryId ? { inventoryId } : {}),
         ...(type ? { type } : {}),
+        ...(storeId ? { storeId } : {}),
       },
       include: {
         inventory: { select: { id: true, name: true } },
@@ -51,6 +123,11 @@ const addStock = async (req, res) => {
     const item = await prisma.inventory.findUnique({ where: { id: inventoryId } });
     if (!item) return res.status(404).json(formatResponse(404, "Product not found"));
 
+    if (storeId) {
+      const store = await prisma.store.findUnique({ where: { id: storeId } });
+      if (!store) return res.status(404).json(formatResponse(404, "Store not found"));
+    }
+
     const cost = parseFloat(unitCost || item.costPrice || 0) || 0;
 
     const result = await prisma.$transaction(async (tx) => {
@@ -58,6 +135,15 @@ const addStock = async (req, res) => {
         where: { id: inventoryId },
         data: { quantity: { increment: qty } },
       });
+
+      if (storeId) {
+        await adjustStoreStock(tx, {
+          inventoryId,
+          storeId,
+          delta: qty,
+          productName: item.name,
+        });
+      }
 
       let restock = null;
       if (req.user?.id) {
@@ -135,11 +221,22 @@ const updateRestock = async (req, res) => {
     const qtyDelta = newQty - existing.quantity;
 
     const row = await prisma.$transaction(async (tx) => {
+      const linked = await tx.stockMovement.findFirst({
+        where: { reference: existing.id, type: "RESTOCK" },
+      });
+
       if (qtyDelta !== 0) {
         await tx.inventory.update({
           where: { id: existing.inventoryId },
           data: { quantity: { increment: qtyDelta } },
         });
+        if (linked?.storeId) {
+          await adjustStoreStock(tx, {
+            inventoryId: existing.inventoryId,
+            storeId: linked.storeId,
+            delta: qtyDelta,
+          });
+        }
       }
 
       const updated = await tx.restock.update({
@@ -157,9 +254,6 @@ const updateRestock = async (req, res) => {
         },
       });
 
-      const linked = await tx.stockMovement.findFirst({
-        where: { reference: existing.id, type: "RESTOCK" },
-      });
       if (linked) {
         await tx.stockMovement.update({
           where: { id: linked.id },
@@ -191,10 +285,23 @@ const deleteRestock = async (req, res) => {
     }
 
     await prisma.$transaction(async (tx) => {
+      const linked = await tx.stockMovement.findFirst({
+        where: { reference: existing.id, type: "RESTOCK" },
+      });
+
       await tx.inventory.update({
         where: { id: existing.inventoryId },
         data: { quantity: { decrement: existing.quantity } },
       });
+
+      if (linked?.storeId) {
+        await adjustStoreStock(tx, {
+          inventoryId: existing.inventoryId,
+          storeId: linked.storeId,
+          delta: -existing.quantity,
+        });
+      }
+
       await tx.stockMovement.deleteMany({
         where: { reference: existing.id, type: "RESTOCK" },
       });
@@ -230,6 +337,9 @@ const createTransfer = async (req, res) => {
     if (!fromStoreId || !toStoreId) {
       return res.status(400).json(formatResponse(400, "fromStoreId and toStoreId required"));
     }
+    if (fromStoreId === toStoreId) {
+      return res.status(400).json(formatResponse(400, "fromStoreId and toStoreId must differ"));
+    }
     if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json(formatResponse(400, "items required"));
     }
@@ -259,11 +369,24 @@ const createTransfer = async (req, res) => {
       if (complete) {
         for (const i of items) {
           const qty = parseInt(i.quantity, 10);
-          await tx.inventory.update({
-            where: { id: i.inventoryId },
-            data: { quantity: { decrement: qty } },
+          if (!qty || qty <= 0) throw new Error("Transfer quantity must be positive");
+
+          const inv = await tx.inventory.findUnique({ where: { id: i.inventoryId } });
+          if (!inv) throw new Error(`Product not found: ${i.inventoryId}`);
+
+          await adjustStoreStock(tx, {
+            inventoryId: i.inventoryId,
+            storeId: fromStoreId,
+            delta: -qty,
+            productName: inv.name,
           });
-          // Destination store shares same inventory pool in v1; log movement both ways
+          await adjustStoreStock(tx, {
+            inventoryId: i.inventoryId,
+            storeId: toStoreId,
+            delta: qty,
+            productName: inv.name,
+          });
+
           await tx.stockMovement.create({
             data: {
               inventoryId: i.inventoryId,
@@ -283,11 +406,6 @@ const createTransfer = async (req, res) => {
               reference: t.transferNumber,
               userId: req.user?.id || null,
             },
-          });
-          // Re-add qty so net inventory unchanged (location tracking only in v1)
-          await tx.inventory.update({
-            where: { id: i.inventoryId },
-            data: { quantity: { increment: qty } },
           });
         }
       }
@@ -324,6 +442,21 @@ const createReconciliation = async (req, res) => {
     }
 
     const row = await prisma.$transaction(async (tx) => {
+      const prepared = [];
+      for (const i of items) {
+        const systemQty =
+          storeId && i.systemQty === undefined
+            ? await getStoreQty(tx, i.inventoryId, storeId)
+            : parseInt(i.systemQty, 10);
+        const countedQty = parseInt(i.countedQty, 10);
+        prepared.push({
+          inventoryId: i.inventoryId,
+          systemQty,
+          countedQty,
+          variance: countedQty - systemQty,
+        });
+      }
+
       const rec = await tx.stockReconciliation.create({
         data: {
           storeId: storeId || null,
@@ -331,28 +464,34 @@ const createReconciliation = async (req, res) => {
           userId: req.user?.id || null,
           status: apply ? "Completed" : "Draft",
           reconciledAt: apply ? new Date() : null,
-          items: {
-            create: items.map((i) => {
-              const systemQty = parseInt(i.systemQty, 10);
-              const countedQty = parseInt(i.countedQty, 10);
-              return {
-                inventoryId: i.inventoryId,
-                systemQty,
-                countedQty,
-                variance: countedQty - systemQty,
-              };
-            }),
-          },
+          items: { create: prepared },
         },
         include: { items: true },
       });
 
       if (apply) {
         for (const i of rec.items) {
-          await tx.inventory.update({
-            where: { id: i.inventoryId },
-            data: { quantity: i.countedQty },
-          });
+          if (storeId) {
+            const before = await getStoreQty(tx, i.inventoryId, storeId);
+            await setStoreStock(tx, {
+              inventoryId: i.inventoryId,
+              storeId,
+              quantity: i.countedQty,
+            });
+            const variance = i.countedQty - before;
+            if (variance !== 0) {
+              await tx.inventory.update({
+                where: { id: i.inventoryId },
+                data: { quantity: { increment: variance } },
+              });
+            }
+          } else {
+            await tx.inventory.update({
+              where: { id: i.inventoryId },
+              data: { quantity: i.countedQty },
+            });
+          }
+
           await tx.stockMovement.create({
             data: {
               inventoryId: i.inventoryId,
@@ -403,6 +542,15 @@ const createSpoilt = async (req, res) => {
       const item = await tx.inventory.findUnique({ where: { id: inventoryId } });
       if (!item) throw new Error("Product not found");
       if (item.quantity < qty) throw new Error("Insufficient stock");
+
+      if (storeId) {
+        await adjustStoreStock(tx, {
+          inventoryId,
+          storeId,
+          delta: -qty,
+          productName: item.name,
+        });
+      }
 
       await tx.inventory.update({
         where: { id: inventoryId },
