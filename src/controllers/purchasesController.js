@@ -1,4 +1,5 @@
 const prisma = require("../config/prisma");
+const { canManageByCreatorOrAdmin } = require("../utils/canManage");
 
 const formatResponse = (statusCode, message, data = null) => ({
   status: { returnCode: statusCode, returnMessage: message },
@@ -25,6 +26,7 @@ const listPurchases = async (req, res) => {
       include: {
         supplier: { select: { id: true, name: true, phone: true } },
         items: true,
+        user: { select: { id: true, firstName: true, lastName: true } },
       },
       orderBy: { purchaseDate: "desc" },
     });
@@ -38,7 +40,11 @@ const getPurchase = async (req, res) => {
   try {
     const purchase = await prisma.purchase.findUnique({
       where: { id: req.params.id },
-      include: { supplier: true, items: true, user: { select: { id: true, firstName: true, lastName: true } } },
+      include: {
+        supplier: true,
+        items: true,
+        user: { select: { id: true, firstName: true, lastName: true } },
+      },
     });
     if (!purchase) return res.status(404).json(formatResponse(404, "Purchase not found"));
     return res.status(200).json(formatResponse(200, "Purchase retrieved", purchase));
@@ -105,7 +111,11 @@ const createPurchase = async (req, res) => {
           userId: req.user?.id || null,
           items: { create: prepared },
         },
-        include: { items: true, supplier: true },
+        include: {
+          items: true,
+          supplier: true,
+          user: { select: { id: true, firstName: true, lastName: true } },
+        },
       });
 
       if (updateStock && status === "Received") {
@@ -134,6 +144,164 @@ const createPurchase = async (req, res) => {
     return res.status(201).json(formatResponse(201, "Purchase created", created));
   } catch (error) {
     console.error("createPurchase:", error);
+    return res.status(500).json(formatResponse(500, error.message));
+  }
+};
+
+const updatePurchase = async (req, res) => {
+  try {
+    const existing = await prisma.purchase.findUnique({
+      where: { id: req.params.id },
+      include: { items: true },
+    });
+    if (!existing) return res.status(404).json(formatResponse(404, "Purchase not found"));
+
+    if (!(await canManageByCreatorOrAdmin(req.user, existing.userId))) {
+      return res
+        .status(403)
+        .json(formatResponse(403, "Only an admin or the user who created this purchase can edit it"));
+    }
+
+    const {
+      supplierId,
+      invoiceNumber,
+      notes,
+      amountPaid,
+      itemName,
+      quantity,
+      unitCost,
+      inventoryId,
+    } = req.body;
+
+    const firstItem = existing.items[0];
+    const newQty =
+      quantity !== undefined ? parseFloat(quantity) : firstItem?.quantity || 0;
+    const newUnitCost =
+      unitCost !== undefined ? parseFloat(unitCost) : firstItem?.unitCost || 0;
+    if (!newQty || newQty <= 0) {
+      return res.status(400).json(formatResponse(400, "Valid quantity required"));
+    }
+    if (Number.isNaN(newUnitCost) || newUnitCost < 0) {
+      return res.status(400).json(formatResponse(400, "Valid unit cost required"));
+    }
+
+    const newTotal = newQty * newUnitCost;
+    const paid =
+      amountPaid !== undefined ? parseFloat(amountPaid) : existing.amountPaid;
+    if (Number.isNaN(paid) || paid < 0) {
+      return res.status(400).json(formatResponse(400, "Valid amount paid required"));
+    }
+    const dueBalance = Math.max(0, newTotal - paid);
+    const paymentStatus = paid <= 0 ? "Pending" : paid >= newTotal ? "Paid" : "Partial";
+    const nextSupplierId = supplierId || existing.supplierId;
+
+    const updated = await prisma.$transaction(async (tx) => {
+      if (existing.dueBalance > 0) {
+        await tx.supplier.update({
+          where: { id: existing.supplierId },
+          data: { amountOwed: { decrement: existing.dueBalance } },
+        });
+      }
+
+      if (existing.status === "Received" && firstItem?.inventoryId) {
+        const qtyDelta = Math.round(newQty) - Math.round(firstItem.quantity);
+        if (qtyDelta !== 0) {
+          await tx.inventory.update({
+            where: { id: firstItem.inventoryId },
+            data: { quantity: { increment: qtyDelta } },
+          });
+        }
+      }
+
+      if (firstItem) {
+        await tx.purchaseItem.update({
+          where: { id: firstItem.id },
+          data: {
+            itemName: itemName !== undefined ? itemName : firstItem.itemName,
+            quantity: newQty,
+            unitCost: newUnitCost,
+            totalCost: newTotal,
+            inventoryId:
+              inventoryId !== undefined ? inventoryId || null : firstItem.inventoryId,
+          },
+        });
+      }
+
+      const purchase = await tx.purchase.update({
+        where: { id: existing.id },
+        data: {
+          supplierId: nextSupplierId,
+          invoiceNumber:
+            invoiceNumber !== undefined ? invoiceNumber || null : existing.invoiceNumber,
+          notes: notes !== undefined ? notes || null : existing.notes,
+          subtotal: newTotal,
+          total: newTotal,
+          amountPaid: paid,
+          dueBalance,
+          paymentStatus,
+        },
+        include: {
+          supplier: { select: { id: true, name: true, phone: true } },
+          items: true,
+          user: { select: { id: true, firstName: true, lastName: true } },
+        },
+      });
+
+      if (dueBalance > 0) {
+        await tx.supplier.update({
+          where: { id: nextSupplierId },
+          data: { amountOwed: { increment: dueBalance } },
+        });
+      }
+
+      return purchase;
+    });
+
+    return res.status(200).json(formatResponse(200, "Purchase updated", updated));
+  } catch (error) {
+    console.error("updatePurchase:", error);
+    return res.status(500).json(formatResponse(500, error.message));
+  }
+};
+
+const deletePurchase = async (req, res) => {
+  try {
+    const existing = await prisma.purchase.findUnique({
+      where: { id: req.params.id },
+      include: { items: true },
+    });
+    if (!existing) return res.status(404).json(formatResponse(404, "Purchase not found"));
+
+    if (!(await canManageByCreatorOrAdmin(req.user, existing.userId))) {
+      return res
+        .status(403)
+        .json(formatResponse(403, "Only an admin or the user who created this purchase can delete it"));
+    }
+
+    await prisma.$transaction(async (tx) => {
+      if (existing.dueBalance > 0) {
+        await tx.supplier.update({
+          where: { id: existing.supplierId },
+          data: { amountOwed: { decrement: existing.dueBalance } },
+        });
+      }
+
+      if (existing.status === "Received") {
+        for (const item of existing.items) {
+          if (!item.inventoryId) continue;
+          await tx.inventory.update({
+            where: { id: item.inventoryId },
+            data: { quantity: { decrement: Math.round(item.quantity) } },
+          });
+        }
+      }
+
+      await tx.purchase.delete({ where: { id: existing.id } });
+    });
+
+    return res.status(200).json(formatResponse(200, "Purchase deleted"));
+  } catch (error) {
+    console.error("deletePurchase:", error);
     return res.status(500).json(formatResponse(500, error.message));
   }
 };
@@ -176,5 +344,7 @@ module.exports = {
   listPurchases,
   getPurchase,
   createPurchase,
+  updatePurchase,
+  deletePurchase,
   recordPurchasePayment,
 };

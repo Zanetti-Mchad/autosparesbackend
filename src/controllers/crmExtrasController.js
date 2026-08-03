@@ -96,7 +96,16 @@ const listMessages = async (_req, res) => {
   try {
     const rows = await prisma.customerMessage.findMany({
       include: {
-        customer: { select: { id: true, name: true, companyName: true, phone: true } },
+        customer: {
+          select: {
+            id: true,
+            name: true,
+            companyName: true,
+            phone: true,
+            email: true,
+            workEmail: true,
+          },
+        },
         user: { select: { id: true, firstName: true, lastName: true } },
       },
       orderBy: { createdAt: "desc" },
@@ -122,6 +131,18 @@ const createMessage = async (req, res) => {
         channel: channel || "internal",
         status: status || "Sent",
         userId: req.user?.id || null,
+      },
+      include: {
+        customer: {
+          select: {
+            id: true,
+            name: true,
+            companyName: true,
+            phone: true,
+            email: true,
+            workEmail: true,
+          },
+        },
       },
     });
     return res.status(201).json(formatResponse(201, "Message saved", row));

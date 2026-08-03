@@ -131,13 +131,20 @@ const createMoneyTransfer = async (req, res) => {
 const transactionHistory = async (req, res) => {
   try {
     const { from, to } = req.query;
-    const dateFilter =
-      from || to
-        ? {
-            ...(from ? { gte: new Date(from) } : {}),
-            ...(to ? { lte: new Date(to) } : {}),
-          }
-        : undefined;
+    let dateFilter;
+    if (from || to) {
+      dateFilter = {};
+      if (from) {
+        const start = new Date(from);
+        start.setHours(0, 0, 0, 0);
+        dateFilter.gte = start;
+      }
+      if (to) {
+        const end = new Date(to);
+        end.setHours(23, 59, 59, 999);
+        dateFilter.lte = end;
+      }
+    }
 
     const [cash, payments, transfers] = await Promise.all([
       prisma.cashTransaction.findMany({

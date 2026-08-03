@@ -4,6 +4,9 @@ const {
   stockLevels,
   listMovements,
   addStock,
+  listRestocks,
+  updateRestock,
+  deleteRestock,
   listTransfers,
   createTransfer,
   listReconciliations,
@@ -17,6 +20,9 @@ const router = express.Router();
 router.get("/levels", authenticate, stockLevels);
 router.get("/movements", authenticate, listMovements);
 router.post("/add", authenticate, addStock);
+router.get("/restocks", authenticate, listRestocks);
+router.put("/restocks/:id", authenticate, updateRestock);
+router.delete("/restocks/:id", authenticate, deleteRestock);
 router.get("/transfers", authenticate, listTransfers);
 router.post("/transfers", authenticate, createTransfer);
 router.get("/reconciliations", authenticate, listReconciliations);

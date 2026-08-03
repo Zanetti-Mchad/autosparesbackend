@@ -31,11 +31,98 @@ const taxRates = makeCrud("taxRate", {
   transformCreate: (data) => ({ ...data, rate: parseFloat(data.rate) }),
 });
 
-const expenseCategories = makeCrud("expenseCategory", {
-  createFields: ["name", "isActive"],
-  required: ["name"],
-  defaultOrder: { name: "asc" },
-});
+const canManageExpenseCategory = async (req, existing) => {
+  if (!req.user?.id) return false;
+  if (existing.userId && existing.userId === req.user.id) return true;
+  const actor = await prisma.user.findUnique({
+    where: { id: req.user.id },
+    select: { role: true },
+  });
+  return String(actor?.role || "").toLowerCase() === "admin";
+};
+
+const expenseCategories = {
+  list: async (_req, res) => {
+    try {
+      const rows = await prisma.expenseCategory.findMany({
+        include: { user: { select: { id: true, firstName: true, lastName: true } } },
+        orderBy: { name: "asc" },
+      });
+      return res.status(200).json(formatResponse(200, "expenseCategory list", rows));
+    } catch (error) {
+      return res.status(500).json(formatResponse(500, error.message));
+    }
+  },
+
+  create: async (req, res) => {
+    try {
+      const name = req.body?.name?.trim();
+      if (!name) return res.status(400).json(formatResponse(400, "name is required"));
+      const row = await prisma.expenseCategory.create({
+        data: {
+          name,
+          description: req.body?.description?.trim() || null,
+          isActive: req.body?.isActive !== undefined ? Boolean(req.body.isActive) : true,
+          userId: req.user?.id || null,
+        },
+        include: { user: { select: { id: true, firstName: true, lastName: true } } },
+      });
+      return res.status(201).json(formatResponse(201, "expenseCategory created", row));
+    } catch (error) {
+      return res.status(500).json(formatResponse(500, error.message));
+    }
+  },
+
+  update: async (req, res) => {
+    try {
+      const existing = await prisma.expenseCategory.findUnique({ where: { id: req.params.id } });
+      if (!existing) return res.status(404).json(formatResponse(404, "Not found"));
+      if (!(await canManageExpenseCategory(req, existing))) {
+        return res
+          .status(403)
+          .json(formatResponse(403, "Only an admin or the user who created this category can edit it"));
+      }
+
+      const data = {};
+      if (req.body.name !== undefined) {
+        const name = String(req.body.name).trim();
+        if (!name) return res.status(400).json(formatResponse(400, "name is required"));
+        data.name = name;
+      }
+      if (req.body.description !== undefined) {
+        data.description = req.body.description?.trim() || null;
+      }
+      if (req.body.isActive !== undefined) {
+        data.isActive = Boolean(req.body.isActive);
+      }
+
+      const row = await prisma.expenseCategory.update({
+        where: { id: req.params.id },
+        data,
+        include: { user: { select: { id: true, firstName: true, lastName: true } } },
+      });
+      return res.status(200).json(formatResponse(200, "expenseCategory updated", row));
+    } catch (error) {
+      return res.status(500).json(formatResponse(500, error.message));
+    }
+  },
+
+  remove: async (req, res) => {
+    try {
+      const existing = await prisma.expenseCategory.findUnique({ where: { id: req.params.id } });
+      if (!existing) return res.status(404).json(formatResponse(404, "Not found"));
+      if (!(await canManageExpenseCategory(req, existing))) {
+        return res
+          .status(403)
+          .json(formatResponse(403, "Only an admin or the user who created this category can delete it"));
+      }
+      await prisma.expenseCategory.delete({ where: { id: req.params.id } });
+      return res.status(200).json(formatResponse(200, "expenseCategory deleted"));
+    } catch (error) {
+      return res.status(500).json(formatResponse(500, error.message));
+    }
+  },
+};
 
 const serviceCategories = makeCrud("serviceCategory", {
   createFields: ["name", "isActive"],
@@ -90,6 +177,10 @@ const createPriceChange = async (req, res) => {
           reason: reason || null,
           userId: req.user?.id || null,
           effectiveAt: effectiveAt ? new Date(effectiveAt) : new Date(),
+        },
+        include: {
+          inventory: { select: { id: true, name: true, price: true } },
+          user: { select: { id: true, firstName: true, lastName: true } },
         },
       }),
       prisma.inventory.update({ where: { id: inventoryId }, data: { price: parsed } }),

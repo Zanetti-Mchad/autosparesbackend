@@ -22,16 +22,23 @@ const EXPENSE_CATEGORIES = [
 const listExpenses = async (req, res) => {
   try {
     const { category, from, to } = req.query;
+    let dateFilter;
+    if (from || to) {
+      dateFilter = {};
+      if (from) {
+        const start = new Date(from);
+        start.setHours(0, 0, 0, 0);
+        dateFilter.gte = start;
+      }
+      if (to) {
+        const end = new Date(to);
+        end.setHours(23, 59, 59, 999);
+        dateFilter.lte = end;
+      }
+    }
     const where = {
       ...(category ? { category } : {}),
-      ...(from || to
-        ? {
-            expenseDate: {
-              ...(from ? { gte: new Date(from) } : {}),
-              ...(to ? { lte: new Date(to) } : {}),
-            },
-          }
-        : {}),
+      ...(dateFilter ? { expenseDate: dateFilter } : {}),
     };
 
     const expenses = await prisma.expense.findMany({
@@ -84,12 +91,35 @@ const createExpense = async (req, res) => {
   }
 };
 
+const canEditExpense = async (req, existing) => {
+  if (!req.user?.id) return false;
+  if (existing.userId && existing.userId === req.user.id) return true;
+  const actor = await prisma.user.findUnique({
+    where: { id: req.user.id },
+    select: { role: true },
+  });
+  return String(actor?.role || "").toLowerCase() === "admin";
+};
+
 const updateExpense = async (req, res) => {
   try {
     const existing = await prisma.expense.findUnique({ where: { id: req.params.id } });
     if (!existing) return res.status(404).json(formatResponse(404, "Expense not found"));
 
+    if (!(await canEditExpense(req, existing))) {
+      return res
+        .status(403)
+        .json(formatResponse(403, "Only an admin or the user who created this expense can edit it"));
+    }
+
     const { category, description, amount, expenseDate, paymentMethod, reference, notes } = req.body;
+    if (amount !== undefined) {
+      const parsed = parseFloat(amount);
+      if (!parsed || parsed <= 0) {
+        return res.status(400).json(formatResponse(400, "Valid amount is required"));
+      }
+    }
+
     const expense = await prisma.expense.update({
       where: { id: req.params.id },
       data: {
@@ -101,6 +131,7 @@ const updateExpense = async (req, res) => {
         reference: reference !== undefined ? reference : existing.reference,
         notes: notes !== undefined ? notes : existing.notes,
       },
+      include: { user: { select: { id: true, firstName: true, lastName: true } } },
     });
     return res.status(200).json(formatResponse(200, "Expense updated", expense));
   } catch (error) {
@@ -112,6 +143,13 @@ const deleteExpense = async (req, res) => {
   try {
     const existing = await prisma.expense.findUnique({ where: { id: req.params.id } });
     if (!existing) return res.status(404).json(formatResponse(404, "Expense not found"));
+
+    if (!(await canEditExpense(req, existing))) {
+      return res
+        .status(403)
+        .json(formatResponse(403, "Only an admin or the user who created this expense can delete it"));
+    }
+
     await prisma.expense.delete({ where: { id: req.params.id } });
     return res.status(200).json(formatResponse(200, "Expense deleted"));
   } catch (error) {

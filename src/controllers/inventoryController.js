@@ -203,6 +203,12 @@ const getInventory = async (req, res) => {
               name: true,
             },
           },
+          brand: {
+            select: {
+              id: true,
+              name: true,
+            },
+          },
         },
         skip,
         take: parseInt(limit),
@@ -299,6 +305,7 @@ const createInventoryItem = async (req, res) => {
       cutType,
       kind,
       unit,
+      brandId,
     } = req.body;
 
     // Validate required fields
@@ -357,6 +364,14 @@ const createInventoryItem = async (req, res) => {
       );
     }
 
+    let finalBrandId = brandId || null;
+    if (finalBrandId) {
+      const brandExists = await prisma.brand.findUnique({ where: { id: finalBrandId } });
+      if (!brandExists) {
+        return res.status(400).json(formatResponse(400, "Brand not found"));
+      }
+    }
+
     const newItem = await prisma.inventory.create({
       data: {
         name: name.trim(),
@@ -380,6 +395,7 @@ const createInventoryItem = async (req, res) => {
         unit: unit?.trim() || null,
         photo: photo?.trim() || null,
         categoryId: finalCategoryId,
+        brandId: finalBrandId,
         isActive: true,
       },
     });
@@ -389,6 +405,12 @@ const createInventoryItem = async (req, res) => {
       where: { id: newItem.id },
       include: {
         category: {
+          select: {
+            id: true,
+            name: true,
+          },
+        },
+        brand: {
           select: {
             id: true,
             name: true,
@@ -434,6 +456,7 @@ const updateInventoryItem = async (req, res) => {
       cutType,
       kind,
       unit,
+      brandId,
       isActive
     } = req.body;
 
@@ -461,6 +484,13 @@ const updateInventoryItem = async (req, res) => {
       }
     }
 
+    if (brandId) {
+      const brand = await prisma.brand.findUnique({ where: { id: brandId } });
+      if (!brand) {
+        return res.status(400).json(formatResponse(400, "Brand not found"));
+      }
+    }
+
     const updatedItem = await prisma.inventory.update({
       where: { id },
       data: {
@@ -485,7 +515,12 @@ const updateInventoryItem = async (req, res) => {
         unit: unit !== undefined ? unit : existingItem.unit,
         photo: photo !== undefined ? photo : existingItem.photo,
         categoryId: categoryId || existingItem.categoryId,
+        brandId: brandId !== undefined ? (brandId || null) : existingItem.brandId,
         isActive: isActive !== undefined ? isActive : existingItem.isActive,
+      },
+      include: {
+        category: { select: { id: true, name: true } },
+        brand: { select: { id: true, name: true } },
       },
     });
 

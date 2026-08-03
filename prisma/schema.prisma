@@ -122,6 +122,7 @@ model User {
   customerRefunds CustomerRefund[]
   customerMessages CustomerMessage[]
   salesReturns    SalesReturn[]
+  expenseCategories ExpenseCategory[]
   updatedSettings BusinessSettings[] @relation("UpdatedBy")
   passwordResetTokens PasswordResetToken[]
   emailVerificationTokens EmailVerificationToken[]
@@ -524,6 +525,7 @@ model Quote {
   notes        String?     @db.Text
   terms        String?     @db.Text
   items        QuoteItem[]
+  invoice      Invoice?
   createdAt    DateTime    @default(now())
   updatedAt    DateTime    @updatedAt
   deletedAt    DateTime?
@@ -1003,12 +1005,16 @@ model TaxRate {
 }
 
 model ExpenseCategory {
-  id        String   @id @default(cuid())
-  name      String   @unique @db.VarChar(100)
-  isActive  Boolean  @default(true)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id          String   @id @default(cuid())
+  name        String   @unique @db.VarChar(100)
+  description String?  @db.Text
+  isActive    Boolean  @default(true)
+  userId      String?
+  user        User?    @relation(fields: [userId], references: [id])
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
+  @@index([userId])
   @@map("expense_categories")
 }
 
@@ -1056,10 +1062,18 @@ model Invoice {
   invoiceNumber String   @unique @default("")
   orderId       String?  @unique
   order         Order?   @relation(fields: [orderId], references: [id])
+  quoteId       String?  @unique
+  quote         Quote?   @relation(fields: [quoteId], references: [id])
   customerId    String?
   customer      Customer? @relation(fields: [customerId], references: [id])
   customerName  String?  @db.VarChar(255)
+  customerEmail String?  @db.VarChar(255)
+  customerPhone String?  @db.VarChar(20)
+  customerCompany String? @db.VarChar(255)
+  customerAddress String? @db.VarChar(500)
   status        String   @default("Issued") @db.VarChar(30)
+  includeVat    Boolean  @default(false)
+  vatRate       Float    @default(0)
   subtotal      Float    @default(0)
   vatAmount     Float    @default(0)
   total         Float    @default(0)
@@ -1068,10 +1082,27 @@ model Invoice {
   issuedAt      DateTime @default(now())
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
+  items         InvoiceItem[]
 
   @@index([customerId])
   @@index([status])
   @@index([issuedAt])
   @@map("invoices")
+}
+
+model InvoiceItem {
+  id          String   @id @default(cuid())
+  invoiceId   String
+  invoice     Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  productName String   @db.VarChar(255)
+  quantity    Int
+  unitPrice   Float
+  totalPrice  Float
+  description String?  @db.Text
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([invoiceId])
+  @@map("invoice_items")
 }
 

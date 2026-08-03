@@ -13,6 +13,7 @@
 		"seed": "node seed.js",
 		"seed:mwima": "node seed-mwima.js",
 		"seed:phase2": "node seed-phase2.js",
+		"seed:menu": "node seed-menu-demo.js",
 		"resetdb": "node reset_db.js",
 		"reset:students": "node resetStudents.js",
 		"reset:user": "node resetuser.js"

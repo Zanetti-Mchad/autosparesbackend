@@ -366,7 +366,9 @@ const getInventoryValuation = async (_req, res) => {
 const periodFilter = (req) => {
   const { from, to } = req.query;
   const fromDate = from ? new Date(from) : startOfMonth();
+  fromDate.setHours(0, 0, 0, 0);
   const toDate = to ? new Date(to) : new Date();
+  toDate.setHours(23, 59, 59, 999);
   return { fromDate, toDate, dateFilter: { gte: fromDate, lte: toDate } };
 };
 

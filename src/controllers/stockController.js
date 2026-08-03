@@ -1,4 +1,5 @@
 const { formatResponse, prisma } = require("./_helpers");
+const { canManageByCreatorOrAdmin } = require("../utils/canManage");
 
 const stockLevels = async (_req, res) => {
   try {
@@ -57,8 +58,10 @@ const addStock = async (req, res) => {
         where: { id: inventoryId },
         data: { quantity: { increment: qty } },
       });
+
+      let restock = null;
       if (req.user?.id) {
-        await tx.restock.create({
+        restock = await tx.restock.create({
           data: {
             inventoryId,
             quantity: qty,
@@ -70,6 +73,7 @@ const addStock = async (req, res) => {
           },
         });
       }
+
       const movement = await tx.stockMovement.create({
         data: {
           inventoryId,
@@ -77,13 +81,127 @@ const addStock = async (req, res) => {
           type: "RESTOCK",
           quantity: qty,
           notes: notes || null,
+          reference: restock?.id || null,
           userId: req.user?.id || null,
         },
       });
-      return { updated, movement };
+      return { updated, movement, restock };
     });
 
     return res.status(201).json(formatResponse(201, "Stock added", result));
+  } catch (error) {
+    return res.status(500).json(formatResponse(500, error.message));
+  }
+};
+
+const listRestocks = async (_req, res) => {
+  try {
+    const rows = await prisma.restock.findMany({
+      include: {
+        inventory: { select: { id: true, name: true, sku: true, quantity: true } },
+        user: { select: { id: true, firstName: true, lastName: true } },
+      },
+      orderBy: { restockDate: "desc" },
+      take: 300,
+    });
+    return res.status(200).json(formatResponse(200, "Restocks", rows));
+  } catch (error) {
+    return res.status(500).json(formatResponse(500, error.message));
+  }
+};
+
+const updateRestock = async (req, res) => {
+  try {
+    const existing = await prisma.restock.findUnique({ where: { id: req.params.id } });
+    if (!existing) return res.status(404).json(formatResponse(404, "Restock not found"));
+
+    if (!(await canManageByCreatorOrAdmin(req.user, existing.userId))) {
+      return res
+        .status(403)
+        .json(formatResponse(403, "Only an admin or the user who created this restock can edit it"));
+    }
+
+    const { quantity, unitCost, supplier, notes } = req.body;
+    const newQty = quantity !== undefined ? parseInt(quantity, 10) : existing.quantity;
+    if (!newQty || newQty <= 0) {
+      return res.status(400).json(formatResponse(400, "Positive quantity required"));
+    }
+    const newCost =
+      unitCost !== undefined ? parseFloat(unitCost) : existing.unitCost;
+    if (Number.isNaN(newCost) || newCost < 0) {
+      return res.status(400).json(formatResponse(400, "Valid unit cost required"));
+    }
+
+    const qtyDelta = newQty - existing.quantity;
+
+    const row = await prisma.$transaction(async (tx) => {
+      if (qtyDelta !== 0) {
+        await tx.inventory.update({
+          where: { id: existing.inventoryId },
+          data: { quantity: { increment: qtyDelta } },
+        });
+      }
+
+      const updated = await tx.restock.update({
+        where: { id: existing.id },
+        data: {
+          quantity: newQty,
+          unitCost: newCost,
+          totalCost: newCost * newQty,
+          supplier: supplier !== undefined ? supplier || null : existing.supplier,
+          notes: notes !== undefined ? notes || null : existing.notes,
+        },
+        include: {
+          inventory: { select: { id: true, name: true, sku: true, quantity: true } },
+          user: { select: { id: true, firstName: true, lastName: true } },
+        },
+      });
+
+      const linked = await tx.stockMovement.findFirst({
+        where: { reference: existing.id, type: "RESTOCK" },
+      });
+      if (linked) {
+        await tx.stockMovement.update({
+          where: { id: linked.id },
+          data: {
+            quantity: newQty,
+            notes: notes !== undefined ? notes || null : linked.notes,
+          },
+        });
+      }
+
+      return updated;
+    });
+
+    return res.status(200).json(formatResponse(200, "Restock updated", row));
+  } catch (error) {
+    return res.status(500).json(formatResponse(500, error.message));
+  }
+};
+
+const deleteRestock = async (req, res) => {
+  try {
+    const existing = await prisma.restock.findUnique({ where: { id: req.params.id } });
+    if (!existing) return res.status(404).json(formatResponse(404, "Restock not found"));
+
+    if (!(await canManageByCreatorOrAdmin(req.user, existing.userId))) {
+      return res
+        .status(403)
+        .json(formatResponse(403, "Only an admin or the user who created this restock can delete it"));
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.inventory.update({
+        where: { id: existing.inventoryId },
+        data: { quantity: { decrement: existing.quantity } },
+      });
+      await tx.stockMovement.deleteMany({
+        where: { reference: existing.id, type: "RESTOCK" },
+      });
+      await tx.restock.delete({ where: { id: existing.id } });
+    });
+
+    return res.status(200).json(formatResponse(200, "Restock deleted"));
   } catch (error) {
     return res.status(500).json(formatResponse(500, error.message));
   }
@@ -324,6 +442,9 @@ module.exports = {
   stockLevels,
   listMovements,
   addStock,
+  listRestocks,
+  updateRestock,
+  deleteRestock,
   listTransfers,
   createTransfer,
   listReconciliations,

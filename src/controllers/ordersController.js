@@ -295,6 +295,77 @@ const listPayments = async (req, res) => {
   }
 };
 
+/** Map pipeline order status → DeliveryStatus enum */
+const ORDER_TO_DELIVERY_STATUS = {
+  Packed: 'Pending',
+  'Out for delivery': 'OutForDelivery',
+  Delivered: 'Delivered',
+  Cancelled: 'Cancelled',
+};
+
+const nextDeliveryNumber = async (tx) => {
+  const now = new Date();
+  const y = now.getFullYear().toString().slice(-2);
+  const m = (now.getMonth() + 1).toString().padStart(2, '0');
+  const prefix = `DEL/${y}/${m}/`;
+  const last = await tx.delivery.findFirst({
+    where: { deliveryNumber: { startsWith: prefix } },
+    orderBy: { deliveryNumber: 'desc' },
+  });
+  let next = 1;
+  if (last) next = parseInt(last.deliveryNumber.split('/').pop(), 10) + 1;
+  return `${prefix}${next.toString().padStart(3, '0')}`;
+};
+
+/**
+ * When an order moves to Packed / Out for delivery / Delivered / Cancelled,
+ * ensure a linked Delivery note exists and stays in sync (so Deliveries page matches pipeline).
+ */
+const syncDeliveryForOrder = async (tx, order, status, userId) => {
+  const deliveryStatus = ORDER_TO_DELIVERY_STATUS[status];
+  if (!deliveryStatus) return null;
+
+  const address =
+    [order.shippingAddress, order.shippingCity, order.shippingDistrict]
+      .filter(Boolean)
+      .join(', ') || null;
+
+  const existing = await tx.delivery.findFirst({
+    where: { orderId: order.id },
+    orderBy: { createdAt: 'desc' },
+  });
+
+  if (existing) {
+    return tx.delivery.update({
+      where: { id: existing.id },
+      data: {
+        status: deliveryStatus,
+        ...(deliveryStatus === 'Delivered' ? { deliveredAt: new Date() } : {}),
+        customerName: existing.customerName || order.customerName || null,
+        customerPhone: existing.customerPhone || order.customerPhone || null,
+        deliveryAddress: existing.deliveryAddress || address,
+      },
+      include: { order: { include: { items: true } } },
+    });
+  }
+
+  const deliveryNumber = await nextDeliveryNumber(tx);
+  return tx.delivery.create({
+    data: {
+      deliveryNumber,
+      orderId: order.id,
+      customerName: order.customerName || null,
+      customerPhone: order.customerPhone || null,
+      deliveryAddress: address,
+      status: deliveryStatus,
+      ...(deliveryStatus === 'Delivered' ? { deliveredAt: new Date() } : {}),
+      notes: order.notes ? `From order pipeline: ${order.notes}` : 'Created from order pipeline',
+      userId: userId || null,
+    },
+    include: { order: { include: { items: true } } },
+  });
+};
+
 const updateOrderStatus = async (req, res) => {
   try {
     const { id } = req.params;
@@ -311,8 +382,24 @@ const updateOrderStatus = async (req, res) => {
     if (!status || !ALLOWED.includes(status)) {
       return res.status(400).json(formatResponse(400, `Status must be one of: ${ALLOWED.join(', ')}`));
     }
-    const updated = await prisma.order.update({ where: { id }, data: { status } });
-    return res.status(200).json(formatResponse(200, 'Order status updated', updated));
+
+    const order = await prisma.order.findUnique({ where: { id } });
+    if (!order) {
+      return res.status(404).json(formatResponse(404, 'Order not found'));
+    }
+
+    const result = await prisma.$transaction(async (tx) => {
+      const updated = await tx.order.update({ where: { id }, data: { status } });
+      const delivery = await syncDeliveryForOrder(tx, order, status, req.user?.id);
+      return { updated, delivery };
+    });
+
+    return res.status(200).json(
+      formatResponse(200, 'Order status updated', {
+        ...result.updated,
+        delivery: result.delivery || undefined,
+      })
+    );
   } catch (error) {
     console.error('Error updating order status:', error);
     return res.status(500).json(formatResponse(500, 'Failed to update status', { error: error.message }));
