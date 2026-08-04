@@ -430,6 +430,226 @@ const createInventoryItem = async (req, res) => {
   }
 };
 
+/**
+ * Bulk create inventory products from Excel import.
+ * Body: { items: [{ name, category, price, costPrice?, stock?, sku?, barcode?, brand?, unit?, kind?, ... }] }
+ */
+const createInventoryBulk = async (req, res) => {
+  try {
+    const items = Array.isArray(req.body?.items) ? req.body.items : null;
+    if (!items || items.length === 0) {
+      return res.status(400).json(formatResponse(400, "items array is required and must not be empty"));
+    }
+    if (items.length > 500) {
+      return res.status(400).json(formatResponse(400, "Maximum 500 rows per upload"));
+    }
+
+    const [categories, brands, units] = await Promise.all([
+      prisma.category.findMany({ where: { isActive: true }, select: { id: true, name: true } }),
+      prisma.brand.findMany({ where: { isActive: true }, select: { id: true, name: true } }),
+      prisma.productUnit.findMany({ where: { isActive: true }, select: { id: true, name: true, abbreviation: true } }),
+    ]);
+
+    const categoryByName = new Map(
+      categories.map((c) => [String(c.name).trim().toLowerCase(), c])
+    );
+    const brandByName = new Map(
+      brands.map((b) => [String(b.name).trim().toLowerCase(), b])
+    );
+    const unitByKey = new Map();
+    for (const u of units) {
+      unitByKey.set(String(u.name).trim().toLowerCase(), u);
+      if (u.abbreviation) {
+        unitByKey.set(String(u.abbreviation).trim().toLowerCase(), u);
+      }
+    }
+
+    const existingSkus = new Set(
+      (
+        await prisma.inventory.findMany({
+          where: { sku: { not: null }, deletedAt: null },
+          select: { sku: true },
+        })
+      )
+        .map((i) => String(i.sku).trim().toLowerCase())
+        .filter(Boolean)
+    );
+
+    const results = [];
+    let successCount = 0;
+    let failCount = 0;
+
+    for (let index = 0; index < items.length; index++) {
+      const row = items[index] || {};
+      const rowNum = index + 1;
+      try {
+        const name = row.name != null ? String(row.name).trim() : "";
+        if (!name) throw new Error("Product name is required");
+
+        const price = parseFloat(row.price);
+        if (!Number.isFinite(price) || price < 0) {
+          throw new Error("Valid selling price is required");
+        }
+
+        const categoryName = row.category != null ? String(row.category).trim() : "";
+        if (!categoryName) throw new Error("Category is required");
+
+        let category = categoryByName.get(categoryName.toLowerCase());
+        if (!category) {
+          category = await prisma.category.create({
+            data: { name: categoryName, isActive: true },
+          });
+          categoryByName.set(categoryName.toLowerCase(), category);
+        }
+
+        let brandId = null;
+        if (row.brandId) {
+          brandId = String(row.brandId);
+        } else if (row.brand && String(row.brand).trim()) {
+          const brand = brandByName.get(String(row.brand).trim().toLowerCase());
+          if (!brand) throw new Error(`Brand not found: ${row.brand}`);
+          brandId = brand.id;
+        }
+
+        let unitValue = null;
+        if (row.unit != null && String(row.unit).trim()) {
+          const u = unitByKey.get(String(row.unit).trim().toLowerCase());
+          unitValue = u ? u.abbreviation || u.name : String(row.unit).trim();
+        }
+
+        const sku = row.sku != null && String(row.sku).trim() ? String(row.sku).trim() : null;
+        if (sku) {
+          const skuKey = sku.toLowerCase();
+          if (existingSkus.has(skuKey)) {
+            throw new Error(`SKU already exists: ${sku}`);
+          }
+        }
+
+        const stock = parseInt(row.stock ?? row.quantity ?? 0, 10);
+        if (!Number.isFinite(stock) || stock < 0) {
+          throw new Error("Stock must be a non-negative integer");
+        }
+
+        const minStock =
+          row.minStock != null && row.minStock !== ""
+            ? parseInt(row.minStock, 10)
+            : null;
+        if (minStock != null && (!Number.isFinite(minStock) || minStock < 0)) {
+          throw new Error("Min stock must be a non-negative integer");
+        }
+
+        const costPrice =
+          row.costPrice != null && row.costPrice !== ""
+            ? parseFloat(row.costPrice)
+            : null;
+        if (costPrice != null && (!Number.isFinite(costPrice) || costPrice < 0)) {
+          throw new Error("Cost price must be a non-negative number");
+        }
+
+        const weight =
+          row.weight != null && row.weight !== "" ? parseFloat(row.weight) : null;
+        if (weight != null && !Number.isFinite(weight)) {
+          throw new Error("Weight must be a number");
+        }
+
+        const kind = row.kind != null && String(row.kind).trim()
+          ? String(row.kind).trim().toLowerCase()
+          : "product";
+        const allowedKinds = new Set(["product", "packaging", "material", "other"]);
+        if (!allowedKinds.has(kind)) {
+          throw new Error("Kind must be product, packaging, material, or other");
+        }
+
+        const newItem = await prisma.inventory.create({
+          data: {
+            name,
+            description:
+              row.description != null && String(row.description).trim()
+                ? String(row.description).trim()
+                : null,
+            price,
+            costPrice,
+            sku,
+            barcode:
+              row.barcode != null && String(row.barcode).trim()
+                ? String(row.barcode).trim()
+                : null,
+            quantity: stock,
+            minStock,
+            size:
+              row.size != null && String(row.size).trim()
+                ? String(row.size).trim()
+                : row.weightBand != null && String(row.weightBand).trim()
+                  ? String(row.weightBand).trim()
+                  : null,
+            weight,
+            weightBand:
+              row.weightBand != null && String(row.weightBand).trim()
+                ? String(row.weightBand).trim()
+                : null,
+            grade:
+              row.grade != null && String(row.grade).trim()
+                ? String(row.grade).trim()
+                : null,
+            batchNumber:
+              row.batchNumber != null && String(row.batchNumber).trim()
+                ? String(row.batchNumber).trim()
+                : null,
+            expiryDate: row.expiryDate ? new Date(row.expiryDate) : null,
+            cutType:
+              row.cutType != null && String(row.cutType).trim()
+                ? String(row.cutType).trim()
+                : null,
+            kind,
+            unit: unitValue,
+            categoryId: category.id,
+            brandId,
+            isActive: true,
+          },
+        });
+
+        if (sku) existingSkus.add(sku.toLowerCase());
+
+        successCount += 1;
+        results.push({
+          row: rowNum,
+          ok: true,
+          id: newItem.id,
+          name: newItem.name,
+          sku: newItem.sku,
+          stock: newItem.quantity,
+        });
+      } catch (err) {
+        failCount += 1;
+        let message = err.message || "Failed";
+        if (err.code === "P2002") {
+          const field = err.meta?.target?.[0] || "field";
+          message = `A product with this ${field} already exists`;
+        }
+        results.push({
+          row: rowNum,
+          ok: false,
+          error: message,
+          name: row.name || null,
+          sku: row.sku || null,
+        });
+      }
+    }
+
+    const statusCode = successCount > 0 ? 200 : 400;
+    return res.status(statusCode).json(
+      formatResponse(statusCode, `Bulk create: ${successCount} succeeded, ${failCount} failed`, {
+        successCount,
+        failCount,
+        results,
+      })
+    );
+  } catch (error) {
+    console.error("Error bulk creating inventory:", error);
+    return res.status(500).json(formatResponse(500, error.message));
+  }
+};
+
 // Update inventory item
 const updateInventoryItem = async (req, res) => {
   try {
@@ -802,6 +1022,7 @@ module.exports = {
   getInventory,
   getInventoryItem,
   createInventoryItem,
+  createInventoryBulk,
   updateInventoryItem,
   deleteInventoryItem,
   
