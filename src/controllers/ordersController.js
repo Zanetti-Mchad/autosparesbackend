@@ -600,186 +600,173 @@ const updateOrder = async (req, res) => {
 const getDashboardStats = async (req, res) => {
   try {
     const now = new Date();
-    const currentMonth = now.getMonth();
-    const currentYear = now.getFullYear();
-    
-    // Get current month data
-    const currentMonthStart = new Date(currentYear, currentMonth, 1);
-    const currentMonthEnd = new Date(currentYear, currentMonth + 1, 0, 23, 59, 59);
-    
-    // Get previous month data
-    const prevMonthStart = new Date(currentYear, currentMonth - 1, 1);
-    const prevMonthEnd = new Date(currentYear, currentMonth, 0, 23, 59, 59);
-    
-    // Current month orders
-    const currentOrders = await prisma.order.findMany({
-      where: {
-        createdAt: {
-          gte: currentMonthStart,
-          lte: currentMonthEnd
-        }
-      },
-      include: {
-        items: true,
-        payments: true
-      }
-    });
-    
-    // Previous month orders
-    const prevOrders = await prisma.order.findMany({
-      where: {
-        createdAt: {
-          gte: prevMonthStart,
-          lte: prevMonthEnd
-        }
-      },
-      include: {
-        items: true,
-        payments: true
-      }
-    });
-    
-    // Calculate current month stats
-    const currentRevenue = currentOrders.reduce((sum, order) => sum + (order.total || 0), 0);
-    const currentOrderCount = currentOrders.length;
-    
-    // Calculate previous month stats
-    const prevRevenue = prevOrders.reduce((sum, order) => sum + (order.total || 0), 0);
-    const prevOrderCount = prevOrders.length;
-    
-    // Calculate growth percentages
-    const revenueChange = prevRevenue > 0 ? ((currentRevenue - prevRevenue) / prevRevenue) * 100 : 0;
-    const ordersChange = prevOrderCount > 0 ? ((currentOrderCount - prevOrderCount) / prevOrderCount) * 100 : 0;
-    
-    // Get total counts
-    const totalOrders = await prisma.order.count();
-    const totalProducts = await prisma.inventory.count();
-    const totalCustomers = await prisma.customer.count();
-    
-    // Get recent orders (last 5)
-    const recentOrders = await prisma.order.findMany({
-      take: 5,
-      orderBy: { createdAt: 'desc' },
-      include: {
-        items: {
-          include: {
-            inventory: {
-              include: {
-                category: true
-              }
-            }
-          }
-        },
-        payments: true
-      }
-    });
-    
-    // Get top products by quantity sold (from ALL order items, not just current month)
-    const topProducts = await prisma.orderItem.groupBy({
-      by: ['inventoryId'],
-      _sum: { totalPrice: true, quantity: true },
-      orderBy: { _sum: { quantity: 'desc' } },
-      take: 5
-    });
-    
-    // Get product details for top products
-    const topProductsWithDetails = await Promise.all(
-      topProducts.map(async (item) => {
-        const inventory = await prisma.inventory.findUnique({
-          where: { id: item.inventoryId },
-          include: { category: true }
-        });
-        return {
-          id: inventory?.id,
-          name: inventory?.name,
-          category: inventory?.category?.name,
-          totalRevenue: item._sum.totalPrice || 0,
-          totalSold: item._sum.quantity || 0
-        };
-      })
-    );
-    
-    // Get stock alerts (low stock items) - using raw query for comparison
-    const stockAlerts = await prisma.inventory.findMany({
-      where: {
-        isActive: true,
-        minStock: { not: null },
-        quantity: { lte: prisma.inventory.fields.minStock }
-      },
-      include: { category: { select: { name: true } } },
-      orderBy: { quantity: 'asc' },
-      take: 5
-    });
-    
-    // Get sales data for last 7 days
-    const salesData = [];
-    for (let i = 6; i >= 0; i--) {
-      const date = new Date();
-      date.setDate(date.getDate() - i);
-      const dayStart = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-      const dayEnd = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 23, 59, 59);
-      
-      const dayOrders = await prisma.order.findMany({
+    const currentMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const currentMonthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59);
+    const prevMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const prevMonthEnd = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59);
+
+    const weekStart = new Date(now);
+    weekStart.setDate(weekStart.getDate() - 6);
+    weekStart.setHours(0, 0, 0, 0);
+
+    const [
+      currentAgg,
+      prevAgg,
+      totalOrders,
+      totalProducts,
+      totalCustomers,
+      recentOrders,
+      topProducts,
+      activeInventory,
+      weekOrders,
+    ] = await Promise.all([
+      prisma.order.aggregate({
         where: {
-          createdAt: {
-            gte: dayStart,
-            lte: dayEnd
-          }
-        }
-      });
-      
-      const dayRevenue = dayOrders.reduce((sum, order) => sum + (order.total || 0), 0);
-      
-      salesData.push({
-        date: date.toLocaleDateString('en-US', { weekday: 'short' }),
-        sales: dayRevenue
-      });
-    }
-    
-    const stats = {
-      totalRevenue: currentRevenue,
-      totalOrders: totalOrders,
-      totalProducts: totalProducts,
-      totalCustomers: totalCustomers,
-      revenueChange: Math.round(revenueChange * 100) / 100,
-      ordersChange: Math.round(ordersChange * 100) / 100,
-      productsChange: 0, // Would need historical product data
-      customersChange: 0, // Would need historical customer data
-      recentOrders: recentOrders.map(order => ({
-        id: order.id,
-        orderNumber: order.orderNumber,
-        customer: order.customerName,
-        email: order.customerEmail || '',
-        phone: order.customerPhone || '',
-        total: order.total,
-        status: order.status,
-        paymentStatus: order.paymentStatus,
-        date: order.createdAt,
-        items: order.items.map(item => ({
-          id: item.id,
-          product: item.productName,
-          category: item.inventory?.category?.name,
-          quantity: item.quantity,
-          price: item.unitPrice,
-          total: item.totalPrice
-        }))
-      })),
-      topProducts: topProductsWithDetails,
-      stockAlerts: stockAlerts.map(item => ({
+          createdAt: { gte: currentMonthStart, lte: currentMonthEnd },
+          status: { not: "Cancelled" },
+        },
+        _sum: { total: true },
+        _count: true,
+      }),
+      prisma.order.aggregate({
+        where: {
+          createdAt: { gte: prevMonthStart, lte: prevMonthEnd },
+          status: { not: "Cancelled" },
+        },
+        _sum: { total: true },
+        _count: true,
+      }),
+      prisma.order.count(),
+      prisma.inventory.count({ where: { deletedAt: null, isActive: true } }),
+      prisma.customer.count({ where: { deletedAt: null } }),
+      prisma.order.findMany({
+        take: 5,
+        orderBy: { createdAt: "desc" },
+        include: {
+          items: {
+            include: {
+              inventory: { include: { category: true } },
+            },
+          },
+        },
+      }),
+      prisma.orderItem.groupBy({
+        by: ["inventoryId"],
+        _sum: { totalPrice: true, quantity: true },
+        orderBy: { _sum: { quantity: "desc" } },
+        take: 5,
+      }),
+      prisma.inventory.findMany({
+        where: { isActive: true, deletedAt: null, minStock: { not: null } },
+        include: { category: { select: { name: true } } },
+        orderBy: { quantity: "asc" },
+        take: 50,
+      }),
+      prisma.order.findMany({
+        where: {
+          createdAt: { gte: weekStart },
+          status: { not: "Cancelled" },
+        },
+        select: { createdAt: true, total: true },
+      }),
+    ]);
+
+    const currentRevenue = currentAgg._sum.total || 0;
+    const prevRevenue = prevAgg._sum.total || 0;
+    const currentOrderCount = currentAgg._count || 0;
+    const prevOrderCount = prevAgg._count || 0;
+    const revenueChange =
+      prevRevenue > 0 ? ((currentRevenue - prevRevenue) / prevRevenue) * 100 : 0;
+    const ordersChange =
+      prevOrderCount > 0 ? ((currentOrderCount - prevOrderCount) / prevOrderCount) * 100 : 0;
+
+    const inventoryIds = topProducts.map((p) => p.inventoryId).filter(Boolean);
+    const inventories =
+      inventoryIds.length === 0
+        ? []
+        : await prisma.inventory.findMany({
+            where: { id: { in: inventoryIds } },
+            include: { category: true },
+          });
+    const invById = new Map(inventories.map((i) => [i.id, i]));
+
+    const topProductsWithDetails = topProducts.map((item) => {
+      const inventory = invById.get(item.inventoryId);
+      return {
+        id: inventory?.id || item.inventoryId,
+        name: inventory?.name || "Unknown",
+        category: inventory?.category?.name,
+        totalRevenue: item._sum.totalPrice || 0,
+        totalSold: item._sum.quantity || 0,
+      };
+    });
+
+    const stockAlerts = activeInventory
+      .filter((item) => item.quantity <= (item.minStock ?? 0))
+      .slice(0, 5)
+      .map((item) => ({
         id: item.id,
         name: item.name,
         category: item.category?.name,
         quantity: item.quantity,
         minQuantity: item.minStock,
-        sellingPrice: item.price
+        sellingPrice: item.price,
+      }));
+
+    const salesData = [];
+    for (let i = 6; i >= 0; i--) {
+      const date = new Date(now);
+      date.setDate(date.getDate() - i);
+      const dayStart = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+      const dayEnd = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 23, 59, 59);
+      const dayRevenue = weekOrders
+        .filter((o) => o.createdAt >= dayStart && o.createdAt <= dayEnd)
+        .reduce((sum, order) => sum + (order.total || 0), 0);
+      salesData.push({
+        date: date.toLocaleDateString("en-US", { weekday: "short" }),
+        sales: dayRevenue,
+      });
+    }
+
+    const stats = {
+      totalRevenue: currentRevenue,
+      totalOrders,
+      totalProducts,
+      totalCustomers,
+      revenueChange: Math.round(revenueChange * 100) / 100,
+      ordersChange: Math.round(ordersChange * 100) / 100,
+      productsChange: 0,
+      customersChange: 0,
+      recentOrders: recentOrders.map((order) => ({
+        id: order.id,
+        orderNumber: order.orderNumber,
+        customer: order.customerName,
+        email: order.customerEmail || "",
+        phone: order.customerPhone || "",
+        total: order.total,
+        status: order.status,
+        paymentStatus: order.paymentStatus,
+        date: order.createdAt,
+        items: (order.items || []).map((item) => ({
+          id: item.id,
+          product: item.productName,
+          category: item.inventory?.category?.name,
+          quantity: item.quantity,
+          price: item.unitPrice,
+          total: item.totalPrice,
+        })),
       })),
-      salesChartData: salesData
+      topProducts: topProductsWithDetails,
+      stockAlerts,
+      salesChartData: salesData,
     };
-    
-    return res.status(200).json(formatResponse(200, 'Dashboard stats retrieved', stats));
+
+    return res.status(200).json(formatResponse(200, "Dashboard stats retrieved", stats));
   } catch (error) {
-    console.error('Error fetching dashboard stats:', error);
-    return res.status(500).json(formatResponse(500, 'Failed to fetch dashboard stats', { error: error.message }));
+    console.error("Error fetching dashboard stats:", error);
+    return res
+      .status(500)
+      .json(formatResponse(500, "Failed to fetch dashboard stats", { error: error.message }));
   }
 };
 
