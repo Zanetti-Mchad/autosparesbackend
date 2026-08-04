@@ -3,6 +3,7 @@ const {
   getInventory,
   getInventoryItem,
   createInventoryItem,
+  createInventoryBulk,
   updateInventoryItem,
   deleteInventoryItem,
   restockInventory,
@@ -24,6 +25,7 @@ router.use(validateRequest);
 
 // Inventory CRUD routes
 router.post("/inventory", authenticate, inventoryValidationRules.createInventoryItem, createInventoryItem);
+router.post("/inventory/bulk", authenticate, createInventoryBulk);
 router.get("/inventory", authenticate, inventoryValidationRules.getInventory, getInventory);
 router.get("/inventory/barcode/:code", authenticate, lookupByBarcode);
 router.get("/inventory/:id", authenticate, inventoryValidationRules.getInventoryItem, getInventoryItem);

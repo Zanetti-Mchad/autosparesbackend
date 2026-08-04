@@ -188,6 +188,182 @@ const addStock = async (req, res) => {
   }
 };
 
+/**
+ * Bulk add stock from Excel import (or any array of rows).
+ * Body: { items: [{ sku?, productName?, inventoryId?, quantity, unitCost?, storeId?, storeName?, supplier?, notes? }] }
+ * Resolves product by inventoryId → SKU → product name; store by storeId → store name.
+ * Continues on per-row errors and returns a summary.
+ */
+const addStockBulk = async (req, res) => {
+  try {
+    const items = Array.isArray(req.body?.items) ? req.body.items : null;
+    if (!items || items.length === 0) {
+      return res.status(400).json(formatResponse(400, "items array is required and must not be empty"));
+    }
+    if (items.length > 500) {
+      return res.status(400).json(formatResponse(400, "Maximum 500 rows per upload"));
+    }
+
+    const [inventory, stores] = await Promise.all([
+      prisma.inventory.findMany({
+        where: { deletedAt: null },
+        select: { id: true, name: true, sku: true, costPrice: true },
+      }),
+      prisma.store.findMany({
+        where: { isActive: true },
+        select: { id: true, name: true },
+      }),
+    ]);
+
+    const byId = new Map(inventory.map((i) => [i.id, i]));
+    const bySku = new Map(
+      inventory
+        .filter((i) => i.sku)
+        .map((i) => [String(i.sku).trim().toLowerCase(), i])
+    );
+    const byName = new Map();
+    for (const i of inventory) {
+      const key = String(i.name || "").trim().toLowerCase();
+      if (!key) continue;
+      if (!byName.has(key)) byName.set(key, []);
+      byName.get(key).push(i);
+    }
+    const storeById = new Map(stores.map((s) => [s.id, s]));
+    const storeByName = new Map(
+      stores.map((s) => [String(s.name).trim().toLowerCase(), s])
+    );
+
+    const results = [];
+    let successCount = 0;
+    let failCount = 0;
+
+    for (let index = 0; index < items.length; index++) {
+      const row = items[index] || {};
+      const rowNum = index + 1;
+      try {
+        const qty = parseInt(row.quantity, 10);
+        if (!qty || qty <= 0) {
+          throw new Error("quantity must be a positive integer");
+        }
+
+        let item = null;
+        if (row.inventoryId && byId.has(String(row.inventoryId))) {
+          item = byId.get(String(row.inventoryId));
+        } else if (row.sku) {
+          item = bySku.get(String(row.sku).trim().toLowerCase()) || null;
+          if (!item) throw new Error(`SKU not found: ${row.sku}`);
+        } else if (row.productName) {
+          const matches = byName.get(String(row.productName).trim().toLowerCase()) || [];
+          if (matches.length === 0) throw new Error(`Product not found: ${row.productName}`);
+          if (matches.length > 1) {
+            throw new Error(
+              `Multiple products named "${row.productName}" — use SKU to disambiguate`
+            );
+          }
+          item = matches[0];
+        } else {
+          throw new Error("Provide sku, productName, or inventoryId");
+        }
+
+        let resolvedStoreId = null;
+        if (row.storeId) {
+          if (!storeById.has(String(row.storeId))) throw new Error("Store id not found");
+          resolvedStoreId = String(row.storeId);
+        } else if (row.storeName && String(row.storeName).trim()) {
+          const store = storeByName.get(String(row.storeName).trim().toLowerCase());
+          if (!store) throw new Error(`Store not found: ${row.storeName}`);
+          resolvedStoreId = store.id;
+        }
+
+        const cost =
+          parseFloat(row.unitCost != null && row.unitCost !== "" ? row.unitCost : item.costPrice || 0) ||
+          0;
+        const supplier =
+          row.supplier != null && String(row.supplier).trim()
+            ? String(row.supplier).trim()
+            : null;
+        const notes =
+          row.notes != null && String(row.notes).trim() ? String(row.notes).trim() : null;
+
+        const result = await prisma.$transaction(async (tx) => {
+          const updated = await tx.inventory.update({
+            where: { id: item.id },
+            data: { quantity: { increment: qty } },
+          });
+
+          if (resolvedStoreId) {
+            await adjustStoreStock(tx, {
+              inventoryId: item.id,
+              storeId: resolvedStoreId,
+              delta: qty,
+              productName: item.name,
+            });
+          }
+
+          let restock = null;
+          if (req.user?.id) {
+            restock = await tx.restock.create({
+              data: {
+                inventoryId: item.id,
+                quantity: qty,
+                unitCost: cost,
+                totalCost: cost * qty,
+                supplier,
+                notes,
+                userId: req.user.id,
+              },
+            });
+          }
+
+          const movement = await tx.stockMovement.create({
+            data: {
+              inventoryId: item.id,
+              storeId: resolvedStoreId || null,
+              type: "RESTOCK",
+              quantity: qty,
+              notes,
+              reference: restock?.id || null,
+              userId: req.user?.id || null,
+            },
+          });
+          return { updated, movement, restock };
+        });
+
+        successCount += 1;
+        results.push({
+          row: rowNum,
+          ok: true,
+          inventoryId: item.id,
+          productName: item.name,
+          sku: item.sku,
+          quantity: qty,
+          restockId: result.restock?.id || null,
+        });
+      } catch (err) {
+        failCount += 1;
+        results.push({
+          row: rowNum,
+          ok: false,
+          error: err.message || "Failed",
+          sku: row.sku || null,
+          productName: row.productName || null,
+        });
+      }
+    }
+
+    const statusCode = successCount > 0 ? 200 : 400;
+    return res.status(statusCode).json(
+      formatResponse(statusCode, `Bulk stock add: ${successCount} succeeded, ${failCount} failed`, {
+        successCount,
+        failCount,
+        results,
+      })
+    );
+  } catch (error) {
+    return res.status(500).json(formatResponse(500, error.message));
+  }
+};
+
 const listRestocks = async (_req, res) => {
   try {
     const rows = await prisma.restock.findMany({
@@ -598,6 +774,7 @@ module.exports = {
   stockLevels,
   listMovements,
   addStock,
+  addStockBulk,
   listRestocks,
   updateRestock,
   deleteRestock,
