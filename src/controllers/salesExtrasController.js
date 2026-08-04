@@ -176,6 +176,15 @@ const listReturns = async (_req, res) => {
     const rows = await prisma.salesReturn.findMany({
       include: {
         order: { select: { id: true, orderNumber: true } },
+        invoice: {
+          select: {
+            id: true,
+            invoiceNumber: true,
+            customerName: true,
+            customerCompany: true,
+            customerId: true,
+          },
+        },
         customer: { select: { id: true, name: true, companyName: true } },
         items: true,
       },
@@ -189,9 +198,25 @@ const listReturns = async (_req, res) => {
 
 const createReturn = async (req, res) => {
   try {
-    const { orderId, customerId, reason, items, restock } = req.body;
+    const { orderId, customerId, invoiceId, reason, items, restock } = req.body;
     if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json(formatResponse(400, "items required"));
+    }
+
+    let resolvedOrderId = orderId || null;
+    let resolvedCustomerId = customerId || null;
+    let resolvedInvoiceId = invoiceId || null;
+
+    if (resolvedInvoiceId) {
+      const invoice = await prisma.invoice.findUnique({
+        where: { id: resolvedInvoiceId },
+        select: { id: true, orderId: true, customerId: true },
+      });
+      if (!invoice) {
+        return res.status(404).json(formatResponse(404, "Invoice not found"));
+      }
+      resolvedOrderId = resolvedOrderId || invoice.orderId || null;
+      resolvedCustomerId = resolvedCustomerId || invoice.customerId || null;
     }
 
     const total = items.reduce((s, i) => s + parseFloat(i.unitPrice || 0) * parseInt(i.quantity, 10), 0);
@@ -202,8 +227,9 @@ const createReturn = async (req, res) => {
       const ret = await tx.salesReturn.create({
         data: {
           returnNumber,
-          orderId: orderId || null,
-          customerId: customerId || null,
+          orderId: resolvedOrderId,
+          invoiceId: resolvedInvoiceId,
+          customerId: resolvedCustomerId,
           reason: reason || null,
           total,
           status: "Completed",
@@ -218,7 +244,19 @@ const createReturn = async (req, res) => {
             })),
           },
         },
-        include: { items: true },
+        include: {
+          items: true,
+          invoice: {
+            select: {
+              id: true,
+              invoiceNumber: true,
+              customerName: true,
+              customerCompany: true,
+            },
+          },
+          customer: { select: { id: true, name: true, companyName: true } },
+          order: { select: { id: true, orderNumber: true } },
+        },
       });
 
       if (restock !== false) {

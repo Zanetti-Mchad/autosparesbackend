@@ -12,11 +12,18 @@ const stockStatus = (qty, minStock) =>
 /**
  * Stock levels: per-store rows + one "All stores" total per product.
  * Query: ?view=store|total|both (default both)
+ * Optional: ?storeId=id1,id2 or repeated storeId= for multiple stores
  */
 const stockLevels = async (req, res) => {
   try {
     const view = String(req.query.view || "both").toLowerCase();
-    const storeFilter = req.query.storeId || null;
+    const rawStore = req.query.storeId;
+    let storeIds = [];
+    if (Array.isArray(rawStore)) {
+      storeIds = rawStore.flatMap((v) => String(v).split(",")).map((s) => s.trim()).filter(Boolean);
+    } else if (rawStore) {
+      storeIds = String(rawStore).split(",").map((s) => s.trim()).filter(Boolean);
+    }
 
     const [items, storeStocks] = await Promise.all([
       prisma.inventory.findMany({
@@ -26,7 +33,7 @@ const stockLevels = async (req, res) => {
       }),
       prisma.storeStock.findMany({
         where: {
-          ...(storeFilter ? { storeId: storeFilter } : {}),
+          ...(storeIds.length ? { storeId: { in: storeIds } } : {}),
           inventory: { deletedAt: null, isActive: true },
         },
         include: {
@@ -62,22 +69,23 @@ const stockLevels = async (req, res) => {
 
     if (view === "total" || view === "both") {
       for (const i of items) {
-        const storeSum = storeStocks
-          .filter((ss) => ss.inventoryId === i.id)
-          .reduce((s, ss) => s + ss.quantity, 0);
+        const matched = storeStocks.filter((ss) => ss.inventoryId === i.id);
+        const storeSum = matched.reduce((s, ss) => s + ss.quantity, 0);
+        // When filtering stores, total row reflects sum of selected stores only
+        const quantity = storeIds.length ? storeSum : i.quantity;
         levels.push({
           id: `total-${i.id}`,
           inventoryId: i.id,
           name: i.name,
           sku: i.sku,
           barcode: i.barcode,
-          quantity: i.quantity,
+          quantity,
           storeSum,
           minStock: i.minStock,
-          store: "All stores",
+          store: storeIds.length ? "Selected stores" : "All stores",
           storeId: null,
           isTotal: true,
-          status: stockStatus(i.quantity, i.minStock),
+          status: stockStatus(quantity, i.minStock),
           category: i.category,
           brand: i.brand,
         });

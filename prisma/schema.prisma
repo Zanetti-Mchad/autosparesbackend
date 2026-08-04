@@ -1046,6 +1046,8 @@ model SalesReturn {
   returnNumber String       @unique @default("")
   orderId      String?
   order        Order?       @relation(fields: [orderId], references: [id])
+  invoiceId    String?
+  invoice      Invoice?     @relation(fields: [invoiceId], references: [id])
   customerId   String?
   customer     Customer?    @relation(fields: [customerId], references: [id])
   status       ReturnStatus @default(Pending)
@@ -1059,6 +1061,7 @@ model SalesReturn {
   updatedAt    DateTime     @updatedAt
 
   @@index([orderId])
+  @@index([invoiceId])
   @@index([customerId])
   @@index([status])
   @@map("sales_returns")
@@ -1106,6 +1109,7 @@ model Invoice {
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
   items         InvoiceItem[]
+  salesReturns  SalesReturn[]
 
   @@index([customerId])
   @@index([status])
